@@ -1,0 +1,367 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using RedditMediaDownloader.Core.Models;
+using RedditMediaDownloader.Core.Services;
+
+namespace RedditMediaDownloader.Tests;
+
+public sealed class V3FeatureTests
+{
+    [Fact]
+    public void PerceptualHashHelper_DetectsIdenticalAndNearDuplicates()
+    {
+        var gradA = new byte[72];
+        var gradB = new byte[72];
+        var inverted = new byte[72];
+
+        for (var y = 0; y < 8; y++)
+        {
+            for (var x = 0; x < 9; x++)
+            {
+                var v = (byte)(x * 28);
+                gradA[y * 9 + x] = v;
+                gradB[y * 9 + x] = (byte)Math.Min(255, v + (x == 4 && y == 3 ? 3 : 0));
+                inverted[y * 9 + x] = (byte)(255 - v);
+            }
+        }
+
+        var hA = PerceptualHashHelper.ComputeDHashFrom9x8Gray(gradA);
+        var hB = PerceptualHashHelper.ComputeDHashFrom9x8Gray(gradB);
+        var hInv = PerceptualHashHelper.ComputeDHashFrom9x8Gray(inverted);
+
+        Assert.Equal(0, PerceptualHashHelper.HammingDistance(hA, hA));
+        Assert.True(PerceptualHashHelper.IsNearDuplicate(hA, hB));
+        Assert.False(PerceptualHashHelper.IsNearDuplicate(hA, hInv));
+    }
+
+    [Fact]
+    public void KeywordAndFlairFilters_MatchAndExcludeProperly()
+    {
+        const string json = """
+        {
+          "id": "fl1",
+          "subreddit": "EarthPorn",
+          "author": "photographer",
+          "title": "Golden Sunset Over Mount Rainier [OC]",
+          "link_flair_text": "Wallpaper 4K",
+          "score": 1200,
+          "over_18": false,
+          "url_overridden_by_dest": "https://i.redd.it/rainier.jpg"
+        }
+        """;
+
+        using var doc = JsonDocument.Parse(json);
+
+        var okFilter = new MediaFilterOptions
+        {
+            IncludeKeywords = "sunset, alpine",
+            ExcludeKeywords = "meme, screenshot",
+            FlairFilter = "Wallpaper"
+        };
+        var item = Assert.Single(RedditMediaExtractor.ExtractFromPost(doc.RootElement, okFilter));
+        Assert.Equal("Wallpaper 4K", item.Flair);
+
+        var excludedFilter = new MediaFilterOptions { ExcludeKeywords = "rainier" };
+        Assert.Empty(RedditMediaExtractor.ExtractFromPost(doc.RootElement, excludedFilter));
+
+        var wrongFlair = new MediaFilterOptions { FlairFilter = "Discussion" };
+        Assert.Empty(RedditMediaExtractor.ExtractFromPost(doc.RootElement, wrongFlair));
+    }
+
+    [Fact]
+    public void QueuePersistenceStore_SavesLoadsAndClearsPendingItems()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "RMD_QSTORE_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new QueuePersistenceStore(tempDir);
+            var sample = new MediaItem
+            {
+                UniqueKey = "q1",
+                PostId = "p1",
+                Subreddit = "pics",
+                Author = "alice",
+                PostTitle = "Pending Shot",
+                PostPermalink = "https://reddit.com/r/pics/comments/p1/",
+                Flair = "OC",
+                Kind = MediaKind.Image,
+                MediaUrl = "https://i.redd.it/p1.jpg",
+                FileExtension = ".jpg",
+                SuggestedFileName = "p1_Pending Shot.jpg"
+            };
+
+            store.SavePending([sample]);
+            var loaded = store.LoadPending();
+            var restored = Assert.Single(loaded);
+            Assert.Equal("q1", restored.UniqueKey);
+            Assert.Equal("OC", restored.Flair);
+
+            store.Clear();
+            Assert.Empty(store.LoadPending());
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DownloadBatch_VisualDuplicate_SkipsLowerResAndUpgradesToHd()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "RMD_VISDUP_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            // Different bytes (so SHA-256 won't trigger), same visual dHash!
+            var routes = new Dictionary<string, byte[]>
+            {
+                ["/med.jpg"] = [1, 2, 3, 4, 5, 6, 7, 8],
+                ["/low.jpg"] = [9, 10, 11, 12, 13, 14, 15, 16],
+                ["/hd.jpg"] = [17, 18, 19, 20, 21, 22, 23, 24]
+            };
+
+            using var listener = new HttpListener();
+            var port = GetFreePort();
+            var prefix = $"http://127.0.0.1:{port}/";
+            listener.Prefixes.Add(prefix);
+            listener.Start();
+            using var srvCts = new CancellationTokenSource();
+            var srvTask = Task.Run(async () =>
+            {
+                while (!srvCts.IsCancellationRequested)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = await listener.GetContextAsync(); } catch { break; }
+                    var p = ctx.Request.Url?.AbsolutePath ?? "/";
+                    var body = routes[p];
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "image/jpeg";
+                    ctx.Response.ContentLength64 = body.Length;
+                    await ctx.Response.OutputStream.WriteAsync(body);
+                    ctx.Response.Close();
+                }
+            });
+
+            var fakeProcessor = new StubVisualProcessor();
+            var history = new DownloadHistoryStore(Path.Combine(tempRoot, "state"));
+            using var downloader = new MediaDownloaderService(history, fakeProcessor);
+
+            var settings = new AppSettings
+            {
+                OutputDirectory = Path.Combine(tempRoot, "out"),
+                FolderOrganization = FolderOrganization.Flat,
+                SkipExisting = true,
+                EnableContentHashDeduplication = true,
+                EnablePerceptualDeduplication = true,
+                UpgradeLowerResVisualDuplicates = true,
+                MaxConcurrency = 1
+            };
+
+            MediaItem MakeItem(string id, string path, string title) => new()
+            {
+                UniqueKey = id,
+                PostId = id,
+                Subreddit = "pics",
+                Author = "u",
+                PostTitle = title,
+                PostPermalink = "https://reddit.com/r/pics/comments/" + id,
+                Kind = MediaKind.Image,
+                MediaUrl = prefix + path.TrimStart('/'),
+                FileExtension = ".jpg",
+                SuggestedFileName = $"{id}_{title}.jpg"
+            };
+
+            var reports = new List<DownloadItemProgress>();
+            var progress = new SyncProgress<DownloadItemProgress>(p => { lock (reports) reports.Add(p); });
+
+            var med = MakeItem("med1", "/med.jpg", "MedRes");
+            var low = MakeItem("low2", "/low.jpg", "LowRes");
+            var hd = MakeItem("hd3", "/hd.jpg", "HighRes");
+
+            await downloader.DownloadBatchAsync([med, low, hd], settings, progress);
+
+            var medPath = FileNameHelper.BuildDestinationPath(settings, med);
+            var lowPath = FileNameHelper.BuildDestinationPath(settings, low);
+            var hdPath = FileNameHelper.BuildDestinationPath(settings, hd);
+
+            // Low-res visual duplicate was skipped
+            Assert.False(File.Exists(lowPath));
+            Assert.Contains(reports, r => r.UniqueKey == "low2" && r.Status == DownloadStatus.Skipped && r.StatusText.Contains("Visual duplicate"));
+
+            // HD visual duplicate upgraded and replaced medium-res copy!
+            Assert.False(File.Exists(medPath));
+            Assert.True(File.Exists(hdPath));
+            Assert.Contains(reports, r => r.UniqueKey == "hd3" && r.Status == DownloadStatus.Completed && r.StatusText.Contains("Upgraded HD"));
+
+            srvCts.Cancel();
+            listener.Stop();
+            await srvTask;
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task WebpConversion_And_Mp4MetadataTagging_WorkWithFfmpeg()
+    {
+        var ffmpeg = FfmpegMuxer.ResolveFfmpegPath(null);
+        if (string.IsNullOrWhiteSpace(ffmpeg))
+            return;
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "RMD_META_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // Verify WebP target extension rewrites cleanly
+            var webpSettings = new AppSettings
+            {
+                OutputDirectory = tempDir,
+                FolderOrganization = FolderOrganization.Flat,
+                WebpConversionMode = WebpConversionMode.ConvertToJpg
+            };
+            var webpItem = new MediaItem
+            {
+                UniqueKey = "w1", PostId = "w1", Subreddit = "pics", Author = "a",
+                PostTitle = "Test", PostPermalink = "https://reddit.com/r/pics/comments/w1/",
+                Kind = MediaKind.Image, MediaUrl = "https://preview.redd.it/w1.webp",
+                FileExtension = ".webp", SuggestedFileName = "w1_Test.webp"
+            };
+            Assert.EndsWith(".jpg", FileNameHelper.BuildDestinationPath(webpSettings, webpItem));
+
+            // Test real FFmpeg MP4 metadata tagging
+            var rawMp4 = Path.Combine(tempDir, "raw.mp4");
+            var taggedMp4 = Path.Combine(tempDir, "tagged.mp4");
+
+            await RunFfmpegAsync(ffmpeg, ["-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=red:s=64x64:d=0.3", "-c:v", "libx264", "-pix_fmt", "yuv420p", rawMp4]);
+
+            var tags = new MediaMetadataTags("Sunset Clip", "u/tester", "r/EarthPorn", "https://www.reddit.com/r/EarthPorn/comments/abc/", "2026-07-04");
+            await FfmpegMuxer.RemuxWithMetadataAsync(ffmpeg, rawMp4, taggedMp4, tags);
+
+            Assert.True(File.Exists(taggedMp4));
+
+            var psi = new ProcessStartInfo { FileName = ffmpeg, UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true };
+            psi.ArgumentList.Add("-hide_banner");
+            psi.ArgumentList.Add("-i");
+            psi.ArgumentList.Add(taggedMp4);
+            using var proc = Process.Start(psi)!;
+            var probe = await proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+
+            Assert.Contains("Sunset Clip", probe);
+            Assert.Contains("u/tester", probe);
+            Assert.Contains("r/EarthPorn", probe);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void UserDownloads_AllGoIntoSingleUserFolder_NeverScatteredAcrossSubreddits()
+    {
+        var settings = new AppSettings
+        {
+            OutputDirectory = @"C:\Media",
+            FolderOrganization = FolderOrganization.BySubreddit, // Even if existing settings had BySubreddit!
+            GroupUserDownloadsInUserFolder = true,
+            PutGalleriesInOwnFolder = true
+        };
+
+        var postedInPics = new MediaItem
+        {
+            UniqueKey = "u1",
+            PostId = "p101",
+            Subreddit = "pics",
+            Author = "alice",
+            PostTitle = "Morning Coffee",
+            PostPermalink = "https://reddit.com/r/pics/comments/p101/",
+            Kind = MediaKind.Image,
+            MediaUrl = "https://i.redd.it/p101.jpg",
+            FileExtension = ".jpg",
+            SuggestedFileName = "p101_Morning Coffee.jpg",
+            SourceOriginKind = SourceMode.User,
+            SourceOriginName = "alice"
+        };
+
+        var postedInEarthPornGallery = new MediaItem
+        {
+            UniqueKey = "u2_1",
+            PostId = "p202",
+            Subreddit = "EarthPorn",
+            Author = "alice",
+            PostTitle = "Mountain Album",
+            PostPermalink = "https://reddit.com/r/EarthPorn/comments/p202/",
+            Kind = MediaKind.GalleryImage,
+            MediaUrl = "https://i.redd.it/p202_1.jpg",
+            GalleryIndex = 1,
+            GalleryTotal = 3,
+            FileExtension = ".jpg",
+            SuggestedFileName = "p202_Mountain Album_01.jpg",
+            SourceOriginKind = SourceMode.User,
+            SourceOriginName = "alice"
+        };
+
+        var profileSelfSubPost = new MediaItem
+        {
+            UniqueKey = "u3",
+            PostId = "p303",
+            Subreddit = "u_bob",
+            Author = "bob",
+            PostTitle = "Profile Sketch",
+            PostPermalink = "https://reddit.com/user/bob/comments/p303/",
+            Kind = MediaKind.Image,
+            MediaUrl = "https://i.redd.it/p303.png",
+            FileExtension = ".png",
+            SuggestedFileName = "p303_Profile Sketch.png"
+        };
+
+        Assert.Equal(@"C:\Media\u_alice\p101_Morning Coffee.jpg", FileNameHelper.BuildDestinationPath(settings, postedInPics));
+        Assert.Equal(@"C:\Media\u_alice\p202_Mountain Album\01.jpg", FileNameHelper.BuildDestinationPath(settings, postedInEarthPornGallery));
+        Assert.Equal(@"C:\Media\u_bob\p303_Profile Sketch.png", FileNameHelper.BuildDestinationPath(settings, profileSelfSubPost));
+    }
+
+    private static async Task RunFfmpegAsync(string ffmpeg, string[] args)
+    {
+        var psi = new ProcessStartInfo { FileName = ffmpeg, UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var proc = Process.Start(psi)!;
+        var err = await proc.StandardError.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        Assert.True(proc.ExitCode == 0, err);
+    }
+
+    private static int GetFreePort()
+    {
+        using var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        return ((IPEndPoint)l.LocalEndpoint).Port;
+    }
+
+    private sealed class StubVisualProcessor : IImageProcessor
+    {
+        public Task<ImageAnalysisResult?> AnalyzeImageAsync(string filePath, CancellationToken ct = default)
+        {
+            // All three return nearly identical dHash (1 bit diff), differing only in resolution
+            if (filePath.Contains("MedRes"))
+                return Task.FromResult<ImageAnalysisResult?>(new ImageAnalysisResult(0x1234_5678_9ABC_DEF0UL, 800, 600));
+            if (filePath.Contains("LowRes"))
+                return Task.FromResult<ImageAnalysisResult?>(new ImageAnalysisResult(0x1234_5678_9ABC_DEF1UL, 640, 480));
+            return Task.FromResult<ImageAnalysisResult?>(new ImageAnalysisResult(0x1234_5678_9ABC_DEF0UL, 1920, 1080));
+        }
+
+        public Task<string?> ConvertWebpAsync(string sourceWebpPath, WebpConversionMode mode, CancellationToken ct = default) =>
+            Task.FromResult<string?>(null);
+    }
+
+    private sealed class SyncProgress<T>(Action<T> handler) : IProgress<T>
+    {
+        public void Report(T value) => handler(value);
+    }
+}

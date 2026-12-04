@@ -1,0 +1,39 @@
+## .NET / Visual Studio
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.nupkg
+*.snupkg
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+
+## Publish & Installer Output
+publish/
+dist/
+Output/
+*.iss.bak
+
+## OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.swp
+*.swo
+*~
+
+## Local Runtime / Secrets (never commit)
+settings.json
+history.json
+watchlist.json
+pending_queue.json
+*.env
+.env*
