@@ -59,7 +59,6 @@ public partial class MainWindow : Window
     {
         var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
         _viewModel.SaveWindowGeometry(bounds.Width, bounds.Height, bounds.Left, bounds.Top, WindowState == WindowState.Maximized);
-        _viewModel.SavePendingQueueSnapshot();
     }
 
     private void Window_StateChanged(object sender, EventArgs e)

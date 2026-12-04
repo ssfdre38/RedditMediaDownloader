@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:infra="clr-namespace:RedditMediaDownloader.App.Infrastructure"
         mc:Ignorable="d"
         Title="Reddit Media Downloader"
         Width="1220" Height="700"
@@ -787,13 +788,16 @@
                                 </ListBox.ItemTemplate>
                             </ListBox>
 
-                            <!-- GRID VIEW -->
+                            <!-- GRID VIEW (Virtualized for 10,000+ items) -->
                             <ListBox x:Name="QueueGridBox"
                                      ItemsSource="{Binding QueueView}"
                                      ItemTemplate="{StaticResource MediaGridCardTemplate}"
                                      Background="Transparent"
                                      BorderThickness="0"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     ScrollViewer.CanContentScroll="True"
+                                     VirtualizingPanel.IsVirtualizing="True"
+                                     VirtualizingPanel.VirtualizationMode="Recycling"
                                      MouseDoubleClick="QueueGridBox_MouseDoubleClick"
                                      PreviewKeyDown="QueueGridBox_PreviewKeyDown">
                                 <ListBox.Style>
@@ -812,7 +816,7 @@
                                 </ListBox.Style>
                                 <ListBox.ItemsPanel>
                                     <ItemsPanelTemplate>
-                                        <WrapPanel IsItemsHost="True"/>
+                                        <infra:VirtualizingWrapPanel IsItemsHost="True" ItemWidth="180" ItemHeight="210"/>
                                     </ItemsPanelTemplate>
                                 </ListBox.ItemsPanel>
                                 <ListBox.ItemContainerStyle>
@@ -969,13 +973,16 @@
                                 </ListBox.ItemTemplate>
                             </ListBox>
 
-                            <!-- Library Grid View -->
+                            <!-- Library Grid View (Virtualized for 10,000+ items) -->
                             <ListBox x:Name="LibraryGridBox"
                                      ItemsSource="{Binding LibraryView}"
                                      ItemTemplate="{StaticResource MediaGridCardTemplate}"
                                      Background="Transparent"
                                      BorderThickness="0"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     ScrollViewer.CanContentScroll="True"
+                                     VirtualizingPanel.IsVirtualizing="True"
+                                     VirtualizingPanel.VirtualizationMode="Recycling"
                                      MouseDoubleClick="LibraryBox_MouseDoubleClick"
                                      PreviewKeyDown="LibraryBox_PreviewKeyDown">
                                 <ListBox.Style>
@@ -994,7 +1001,7 @@
                                 </ListBox.Style>
                                 <ListBox.ItemsPanel>
                                     <ItemsPanelTemplate>
-                                        <WrapPanel IsItemsHost="True"/>
+                                        <infra:VirtualizingWrapPanel IsItemsHost="True" ItemWidth="180" ItemHeight="210"/>
                                     </ItemsPanelTemplate>
                                 </ListBox.ItemsPanel>
                                 <ListBox.ItemContainerStyle>

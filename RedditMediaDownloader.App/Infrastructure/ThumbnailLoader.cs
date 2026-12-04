@@ -11,7 +11,9 @@ public sealed class ThumbnailLoader : IDisposable
 {
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _gate = new(4, 4);
+    private readonly SemaphoreSlim _localGate = new(3, 3);
     private readonly ConcurrentDictionary<string, ImageSource?> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ImageSource?> _localCache = new(StringComparer.OrdinalIgnoreCase);
 
     public ThumbnailLoader()
     {
@@ -24,6 +26,59 @@ public sealed class ThumbnailLoader : IDisposable
         {
             Timeout = TimeSpan.FromSeconds(12)
         };
+    }
+
+    public async Task<ImageSource?> LoadLocalAsync(string? path, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+
+        if (_localCache.TryGetValue(path, out var cached))
+            return cached;
+
+        await _localGate.WaitAsync(ct);
+        try
+        {
+            if (_localCache.TryGetValue(path, out cached))
+                return cached;
+
+            var bmp = await Task.Run<ImageSource?>(() =>
+            {
+                try
+                {
+                    if (!File.Exists(path))
+                        return null;
+
+                    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 32768, FileOptions.SequentialScan);
+                    var img = new BitmapImage();
+                    img.BeginInit();
+                    img.CacheOption = BitmapCacheOption.OnLoad;
+                    img.DecodePixelWidth = 180;
+                    img.StreamSource = fs;
+                    img.EndInit();
+                    img.Freeze();
+                    return img;
+                }
+                catch
+                {
+                    return null;
+                }
+            }, ct);
+
+            if (_localCache.Count > 350)
+                _localCache.Clear();
+
+            _localCache[path] = bmp;
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            _localGate.Release();
+        }
     }
 
     public async Task<ImageSource?> LoadAsync(string? url, string userAgent, CancellationToken ct = default)
@@ -91,5 +146,6 @@ public sealed class ThumbnailLoader : IDisposable
     {
         _http.Dispose();
         _gate.Dispose();
+        _localGate.Dispose();
     }
 }

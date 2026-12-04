@@ -36,11 +36,23 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly Dictionary<string, MediaItemViewModel> _itemLookup = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<MediaItemViewModel> _archivedFailedItems = [];
     private readonly DispatcherTimer _autoSyncTimer;
+    private readonly DispatcherTimer _queueSearchDebounce;
+    private readonly DispatcherTimer _librarySearchDebounce;
 
     private AppSettings _settings;
     private CancellationTokenSource? _activeCts;
+    private CancellationTokenSource? _libraryLoadCts;
     private PauseTokenSource? _pauseSource;
     private readonly BandwidthThrottler _throttler;
+
+    private int _selectedCount;
+    private int _completedCount;
+    private int _skippedCount;
+    private int _failedCount;
+    private bool _suppressSelectionStats;
+    private long _loadedLibraryVersion = -1;
+    private long _libraryTotalBytes;
+    private bool _isLibraryLoading;
 
     private SourceMode _activeSourceMode = SourceMode.PastedUrls;
     private WorkspaceTab _activeWorkspaceTab = WorkspaceTab.Queue;
@@ -177,8 +189,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ClearFailedCommand = new RelayCommand(ClearFailed, () => !IsBusy && FailedCount > 0);
         ClearQueueCommand = new RelayCommand(ClearQueue, () => !IsBusy && (Queue.Count > 0 || _archivedFailedItems.Count > 0));
 
-        RefreshLibraryCommand = new RelayCommand(RefreshOfflineLibrary);
-        PruneLibraryCommand = new RelayCommand(PruneOfflineLibrary);
+        RefreshLibraryCommand = new AsyncRelayCommand(() => RefreshOfflineLibraryAsync(force: true));
+        PruneLibraryCommand = new AsyncRelayCommand(PruneOfflineLibraryAsync, () => !_isLibraryLoading);
 
         BrowseOutputFolderCommand = new RelayCommand(BrowseOutputFolder, () => !IsBusy);
         OpenOutputFolderCommand = new RelayCommand(OpenOutputFolder);
@@ -187,25 +199,39 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ApplyWallpaperPresetCommand = new RelayCommand(ApplyWallpaperPreset);
         ClearSmartFiltersCommand = new RelayCommand(ClearSmartFilters);
 
+        _queueSearchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+        _queueSearchDebounce.Tick += (_, _) =>
+        {
+            _queueSearchDebounce.Stop();
+            QueueView.Refresh();
+        };
+
+        _librarySearchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+        _librarySearchDebounce.Tick += (_, _) =>
+        {
+            _librarySearchDebounce.Stop();
+            LibraryView.Refresh();
+        };
+
         _autoSyncTimer = new DispatcherTimer();
         _autoSyncTimer.Tick += AutoSyncTimer_Tick;
         ConfigureAutoSyncTimer();
 
         RefreshWatchlistCount();
         RestorePendingQueueIfEnabled();
-        RefreshOfflineLibrary();
+        LibrarySummaryText = $"{_historyStore.Count:N0} saved in index — open Downloaded Library to browse";
 
-        AppendLog("Reddit Media Downloader v3.0 initialized.");
+        AppendLog("Reddit Media Downloader v3.1 initialized.");
         _ = RefreshFfmpegStatusAsync();
         if (IsSignedInUser)
             _ = RefreshPersonalListsAsync();
     }
 
-    public ObservableCollection<MediaItemViewModel> Queue { get; } = [];
+    public RangeObservableCollection<MediaItemViewModel> Queue { get; } = [];
     public ICollectionView QueueView { get; }
-    public ObservableCollection<MediaItemViewModel> LibraryItems { get; } = [];
+    public RangeObservableCollection<MediaItemViewModel> LibraryItems { get; } = [];
     public ICollectionView LibraryView { get; }
-    public ObservableCollection<string> LibrarySubreddits { get; } = ["All Subreddits"];
+    public RangeObservableCollection<string> LibrarySubreddits { get; } = ["All Subreddits"];
     public ObservableCollection<string> LogEntries { get; } = [];
     public ObservableCollection<string> SubscribedSubreddits { get; } = [];
     public ObservableCollection<RedditMultiredditInfo> Multireddits { get; } = [];
@@ -242,7 +268,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set
         {
             if (SetProperty(ref _activeWorkspaceTab, value) && value == WorkspaceTab.Library)
-                RefreshOfflineLibrary();
+                _ = RefreshOfflineLibraryAsync(force: false);
         }
     }
 
@@ -590,11 +616,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public string WatchlistButtonText => WatchlistCount > 0 ? $"Watchlist ({WatchlistCount})" : "Watchlist";
 
-    // Queue Search & Filtering
+    // Queue Search & Filtering (debounced for instant typing with 10k+ items)
     public string QueueSearchText
     {
         get => _queueSearchText;
-        set { if (SetProperty(ref _queueSearchText, value)) QueueView.Refresh(); }
+        set
+        {
+            if (SetProperty(ref _queueSearchText, value))
+            {
+                _queueSearchDebounce.Stop();
+                _queueSearchDebounce.Start();
+            }
+        }
     }
 
     public QueueFilterMode SelectedQueueFilter
@@ -603,11 +636,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set { if (SetProperty(ref _selectedQueueFilter, value)) QueueView.Refresh(); }
     }
 
-    // Offline Library Search & Filtering
+    // Offline Library Search & Filtering (debounced for instant typing with 10k+ items)
     public string LibrarySearchText
     {
         get => _librarySearchText;
-        set { if (SetProperty(ref _librarySearchText, value)) LibraryView.Refresh(); }
+        set
+        {
+            if (SetProperty(ref _librarySearchText, value))
+            {
+                _librarySearchDebounce.Stop();
+                _librarySearchDebounce.Start();
+            }
+        }
     }
 
     public string SelectedLibrarySubreddit
@@ -627,10 +667,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsLogExpanded { get => _isLogExpanded; set => SetProperty(ref _isLogExpanded, value); }
 
     public int TotalCount => Queue.Count;
-    public int SelectedCount => Queue.Count(q => q.IsSelected);
-    public int CompletedCount => Queue.Count(q => q.Status == DownloadStatus.Completed);
-    public int SkippedCount => Queue.Count(q => q.Status == DownloadStatus.Skipped);
-    public int FailedCount => Queue.Count(q => q.Status == DownloadStatus.Failed) + _archivedFailedItems.Count;
+    public int SelectedCount => _selectedCount;
+    public int CompletedCount => _completedCount;
+    public int SkippedCount => _skippedCount;
+    public int FailedCount => _failedCount;
     public bool HasQueueItems => Queue.Count > 0;
 
     // Commands
@@ -651,8 +691,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand ClearCompletedCommand { get; }
     public RelayCommand ClearFailedCommand { get; }
     public RelayCommand ClearQueueCommand { get; }
-    public RelayCommand RefreshLibraryCommand { get; }
-    public RelayCommand PruneLibraryCommand { get; }
+    public AsyncRelayCommand RefreshLibraryCommand { get; }
+    public AsyncRelayCommand PruneLibraryCommand { get; }
     public RelayCommand BrowseOutputFolderCommand { get; }
     public RelayCommand OpenOutputFolderCommand { get; }
     public RelayCommand ClearLogCommand { get; }
@@ -679,11 +719,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         SaveQuickSettings();
     }
 
-    public void SavePendingQueueSnapshot()
+    public void SavePendingQueueSnapshot(bool synchronous = false)
     {
         if (!_settings.PersistPendingQueue)
         {
-            _queueStore.Clear();
+            if (synchronous)
+                _queueStore.Clear();
+            else
+                _ = Task.Run(() => _queueStore.Clear());
             return;
         }
 
@@ -693,7 +736,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             .Select(vm => vm.Item)
             .ToList();
 
-        try { _queueStore.SavePending(pending); } catch { }
+        if (synchronous)
+        {
+            try { _queueStore.SavePending(pending); } catch { }
+        }
+        else
+        {
+            // Persist multi-MB pending_queue.json off the UI thread so Clear Done / Stop never stutters!
+            _ = Task.Run(() =>
+            {
+                try { _queueStore.SavePending(pending); } catch { }
+            });
+        }
     }
 
     public void RefreshWatchlistCount()
@@ -701,69 +755,129 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         WatchlistCount = _watchlistStore.Load().Count(e => e.Enabled);
     }
 
-    public void RefreshOfflineLibrary()
+    public async Task RefreshOfflineLibraryAsync(bool force = false)
     {
-        var records = _historyStore.GetLibraryRecords();
-        LibraryItems.Clear();
+        var currentVersion = _historyStore.Version;
+        if (!force && _loadedLibraryVersion == currentVersion && LibraryItems.Count > 0)
+            return;
 
-        var subSet = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-        long totalBytes = 0;
+        _libraryLoadCts?.Cancel();
+        _libraryLoadCts?.Dispose();
+        _libraryLoadCts = new CancellationTokenSource();
+        var ct = _libraryLoadCts.Token;
 
-        foreach (var rec in records)
+        _isLibraryLoading = true;
+        PruneLibraryCommand.RaiseCanExecuteChanged();
+        if (LibraryItems.Count == 0)
+            LibrarySummaryText = "Loading downloaded library...";
+
+        try
         {
-            if (string.IsNullOrWhiteSpace(rec.LocalPath) || !File.Exists(rec.LocalPath))
-                continue;
+            var preferPhotos = new Func<bool>(() => _settings.OpenImagesAndGifsInWindowsPhotos);
 
-            var ext = Path.GetExtension(rec.LocalPath);
-            var sub = string.IsNullOrWhiteSpace(rec.Subreddit) ? "saved" : rec.Subreddit;
-            subSet.Add(sub);
-            totalBytes += rec.FileSize > 0 ? rec.FileSize : new FileInfo(rec.LocalPath).Length;
-
-            var item = new MediaItem
+            // Build all ViewModels & subreddit index off the UI thread with ZERO synchronous SMB File.Exists calls!
+            var result = await Task.Run(() =>
             {
-                UniqueKey = rec.UniqueKey,
-                PostId = rec.UniqueKey,
-                Subreddit = sub,
-                Author = string.IsNullOrWhiteSpace(rec.Author) ? "unknown" : rec.Author,
-                PostTitle = string.IsNullOrWhiteSpace(rec.PostTitle) ? Path.GetFileNameWithoutExtension(rec.LocalPath) : rec.PostTitle,
-                PostPermalink = rec.PostPermalink,
-                CreatedUtc = rec.DownloadedUtc,
-                Kind = rec.Kind,
-                MediaUrl = rec.LocalPath,
-                Width = rec.Width > 0 ? rec.Width : null,
-                Height = rec.Height > 0 ? rec.Height : null,
-                FileExtension = string.IsNullOrWhiteSpace(ext) ? ".jpg" : ext,
-                SuggestedFileName = Path.GetFileName(rec.LocalPath)
-            };
+                var records = _historyStore.GetLibraryRecords();
+                var vms = new List<MediaItemViewModel>(records.Count);
+                var subSet = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+                long totalBytes = 0;
 
-            var vm = new MediaItemViewModel(item, () => _settings.OpenImagesAndGifsInWindowsPhotos)
-            {
-                LocalFilePath = rec.LocalPath,
-                Status = DownloadStatus.Completed,
-                StatusText = FileNameHelper.FormatBytes(rec.FileSize > 0 ? rec.FileSize : new FileInfo(rec.LocalPath).Length),
-                ProgressPercent = 100
-            };
+                foreach (var rec in records)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (string.IsNullOrWhiteSpace(rec.LocalPath))
+                        continue;
 
-            LibraryItems.Add(vm);
+                    var ext = Path.GetExtension(rec.LocalPath);
+                    var sub = string.IsNullOrWhiteSpace(rec.Subreddit) ? "saved" : rec.Subreddit;
+                    subSet.Add(sub);
+                    if (rec.FileSize > 0) totalBytes += rec.FileSize;
+
+                    var item = new MediaItem
+                    {
+                        UniqueKey = rec.UniqueKey,
+                        PostId = rec.UniqueKey,
+                        Subreddit = sub,
+                        Author = string.IsNullOrWhiteSpace(rec.Author) ? "unknown" : rec.Author,
+                        PostTitle = string.IsNullOrWhiteSpace(rec.PostTitle) ? Path.GetFileNameWithoutExtension(rec.LocalPath) : rec.PostTitle,
+                        PostPermalink = rec.PostPermalink,
+                        CreatedUtc = rec.DownloadedUtc,
+                        Kind = rec.Kind,
+                        MediaUrl = rec.LocalPath,
+                        Width = rec.Width > 0 ? rec.Width : null,
+                        Height = rec.Height > 0 ? rec.Height : null,
+                        FileExtension = string.IsNullOrWhiteSpace(ext) ? ".jpg" : ext,
+                        SuggestedFileName = Path.GetFileName(rec.LocalPath)
+                    };
+
+                    var vm = new MediaItemViewModel(item, preferPhotos)
+                    {
+                        LocalFilePath = rec.LocalPath,
+                        Status = DownloadStatus.Completed,
+                        StatusText = rec.FileSize > 0 ? FileNameHelper.FormatBytes(rec.FileSize) : "Saved",
+                        ProgressPercent = 100
+                    };
+
+                    vms.Add(vm);
+                }
+
+                var subList = new List<string>(subSet.Count + 1) { "All Subreddits" };
+                foreach (var s in subSet) subList.Add($"r/{s}");
+
+                return (Vms: vms, Subreddits: subList, TotalBytes: totalBytes, Version: _historyStore.Version, HashCount: _historyStore.PerceptualHashCount);
+            }, ct);
+
+            if (ct.IsCancellationRequested)
+                return;
+
+            _loadedLibraryVersion = result.Version;
+            _libraryTotalBytes = result.TotalBytes;
+
+            var prevSub = SelectedLibrarySubreddit;
+            LibrarySubreddits.ReplaceAll(result.Subreddits);
+            _selectedLibrarySubreddit = result.Subreddits.Contains(prevSub) ? prevSub : "All Subreddits";
+            OnPropertyChanged(nameof(SelectedLibrarySubreddit));
+
+            // Single atomic Reset instead of N individual CollectionChanged notifications!
+            LibraryItems.ReplaceAll(result.Vms);
+            UpdateLibrarySummary(result.HashCount);
+            OnPropertyChanged(nameof(HasLibraryItems));
         }
-
-        var prevSub = SelectedLibrarySubreddit;
-        LibrarySubreddits.Clear();
-        LibrarySubreddits.Add("All Subreddits");
-        foreach (var s in subSet) LibrarySubreddits.Add($"r/{s}");
-        SelectedLibrarySubreddit = LibrarySubreddits.Contains(prevSub) ? prevSub : "All Subreddits";
-
-        LibrarySummaryText = $"{LibraryItems.Count:N0} files on disk  •  {FileNameHelper.FormatBytes(totalBytes)}  •  {_historyStore.PerceptualHashCount:N0} visual hashes";
-        OnPropertyChanged(nameof(HasLibraryItems));
-        LibraryView.Refresh();
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer refresh
+        }
+        finally
+        {
+            _isLibraryLoading = false;
+            PruneLibraryCommand.RaiseCanExecuteChanged();
+        }
     }
 
-    public void PruneOfflineLibrary()
+    private void UpdateLibrarySummary(int? perceptualHashCount = null)
     {
-        var removed = _historyStore.PruneMissingFiles();
-        RefreshOfflineLibrary();
-        StatusMessage = $"Library pruned — removed {removed:N0} missing file reference(s).";
-        AppendLog(StatusMessage);
+        var hashes = perceptualHashCount ?? _historyStore.PerceptualHashCount;
+        LibrarySummaryText = $"{LibraryItems.Count:N0} files in library  •  {FileNameHelper.FormatBytes(_libraryTotalBytes)}  •  {hashes:N0} visual hashes";
+    }
+
+    public async Task PruneOfflineLibraryAsync()
+    {
+        _isLibraryLoading = true;
+        PruneLibraryCommand.RaiseCanExecuteChanged();
+        LibrarySummaryText = "Checking library files on disk / NAS...";
+        try
+        {
+            var removed = await Task.Run(() => _historyStore.PruneMissingFiles());
+            await RefreshOfflineLibraryAsync(force: true);
+            StatusMessage = $"Library pruned — removed {removed:N0} missing file reference(s).";
+            AppendLog(StatusMessage);
+        }
+        finally
+        {
+            _isLibraryLoading = false;
+            PruneLibraryCommand.RaiseCanExecuteChanged();
+        }
     }
 
     public void DeleteLibraryFile(MediaItemViewModel vm)
@@ -771,20 +885,30 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (string.IsNullOrWhiteSpace(vm.LocalFilePath))
             return;
 
-        try
+        var path = vm.LocalFilePath;
+        var fileName = Path.GetFileName(path);
+
+        // Update UI immediately without rebuilding the entire 10,000-item library
+        LibraryItems.Remove(vm);
+        OnPropertyChanged(nameof(HasLibraryItems));
+        UpdateLibrarySummary();
+        StatusMessage = $"Deleted {fileName} from disk.";
+
+        _ = Task.Run(() =>
         {
-            if (File.Exists(vm.LocalFilePath))
-                File.Delete(vm.LocalFilePath);
-            _historyStore.RemoveRecordByPath(vm.LocalFilePath);
-            LibraryItems.Remove(vm);
-            OnPropertyChanged(nameof(HasLibraryItems));
-            StatusMessage = $"Deleted {Path.GetFileName(vm.LocalFilePath)} from disk.";
-            RefreshOfflineLibrary();
-        }
-        catch (Exception ex)
-        {
-            StatusMessage = $"Could not delete file: {ex.Message}";
-        }
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+                _historyStore.RemoveRecordByPath(path);
+                _loadedLibraryVersion = _historyStore.Version;
+            }
+            catch (Exception ex)
+            {
+                Application.Current?.Dispatcher.InvokeAsync(() =>
+                    StatusMessage = $"Could not delete file: {ex.Message}");
+            }
+        });
     }
 
     public async Task RefreshFfmpegStatusAsync()
@@ -988,7 +1112,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             FinishRunTokens();
             SavePendingQueueSnapshot();
-            if (ActiveWorkspaceTab == WorkspaceTab.Library) RefreshOfflineLibrary();
+            if (ActiveWorkspaceTab == WorkspaceTab.Library) _ = RefreshOfflineLibraryAsync(force: false);
         }
     }
 
@@ -1503,8 +1627,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private List<MediaItem> AddItemsToQueueInternal(IReadOnlyList<MediaItem> items, bool includeAlreadyQueued = false)
     {
-        var runnable = new List<MediaItem>();
-        var queueChanged = false;
+        var runnable = new List<MediaItem>(items.Count);
+        var newlyAdded = new List<MediaItemViewModel>();
+        var preferPhotos = new Func<bool>(() => _settings.OpenImagesAndGifsInWindowsPhotos);
 
         foreach (var item in items)
         {
@@ -1520,17 +1645,27 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 continue;
             }
 
-            var vm = new MediaItemViewModel(item, () => _settings.OpenImagesAndGifsInWindowsPhotos, RefreshStats);
+            var vm = new MediaItemViewModel(item, preferPhotos, OnItemSelectionChanged);
             _itemLookup[item.UniqueKey] = vm;
-            Queue.Add(vm);
+            newlyAdded.Add(vm);
             runnable.Add(item);
-            queueChanged = true;
         }
 
-        if (queueChanged)
+        if (newlyAdded.Count == 1)
+            Queue.Add(newlyAdded[0]);
+        else if (newlyAdded.Count > 1)
+            Queue.AddRange(newlyAdded);
+
+        if (newlyAdded.Count > 0)
             RefreshStats();
 
         return runnable;
+    }
+
+    private void OnItemSelectionChanged()
+    {
+        if (!_suppressSelectionStats)
+            RefreshStats();
     }
 
     private bool FilterQueueItem(object obj)
@@ -1633,23 +1768,44 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void SetSelectionAll(bool selected)
     {
-        foreach (MediaItemViewModel item in QueueView)
-            item.IsSelected = selected;
+        _suppressSelectionStats = true;
+        try
+        {
+            foreach (MediaItemViewModel item in QueueView)
+                item.IsSelected = selected;
+        }
+        finally
+        {
+            _suppressSelectionStats = false;
+        }
         RefreshStats();
     }
 
     private void ClearCompleted()
     {
-        for (var i = Queue.Count - 1; i >= 0; i--)
+        // O(N) bulk ReplaceAll emits ONE single Reset instead of thousands of O(N²) RemoveAt shifts!
+        var remaining = new List<MediaItemViewModel>(Queue.Count);
+        var removedCount = 0;
+        foreach (var vm in Queue)
         {
-            if (Queue[i].Status is DownloadStatus.Completed or DownloadStatus.Skipped)
+            if (vm.Status is DownloadStatus.Completed or DownloadStatus.Skipped)
             {
-                _itemLookup.Remove(Queue[i].UniqueKey);
-                Queue.RemoveAt(i);
+                _itemLookup.Remove(vm.UniqueKey);
+                removedCount++;
+            }
+            else
+            {
+                remaining.Add(vm);
             }
         }
+
+        if (removedCount == 0)
+            return;
+
+        Queue.ReplaceAll(remaining);
         RefreshStats();
         SavePendingQueueSnapshot();
+        StatusMessage = $"Cleared {removedCount:N0} completed/skipped item(s) from queue.";
     }
 
     public void RemoveQueueItem(MediaItemViewModel vm)
@@ -1663,17 +1819,31 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void ClearFailed()
     {
+        var archivedCount = _archivedFailedItems.Count;
         _archivedFailedItems.Clear();
-        for (var i = Queue.Count - 1; i >= 0; i--)
+
+        var remaining = new List<MediaItemViewModel>(Queue.Count);
+        var removedCount = 0;
+        foreach (var vm in Queue)
         {
-            if (Queue[i].Status == DownloadStatus.Failed)
+            if (vm.Status == DownloadStatus.Failed)
             {
-                _itemLookup.Remove(Queue[i].UniqueKey);
-                Queue.RemoveAt(i);
+                _itemLookup.Remove(vm.UniqueKey);
+                removedCount++;
+            }
+            else
+            {
+                remaining.Add(vm);
             }
         }
+
+        if (removedCount > 0)
+            Queue.ReplaceAll(remaining);
+
         RefreshStats();
         SavePendingQueueSnapshot();
+        if (removedCount + archivedCount > 0)
+            StatusMessage = $"Cleared {removedCount + archivedCount:N0} failed item(s).";
     }
 
     private void ClearQueue()
@@ -1684,7 +1854,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OverallProgress = 0;
         StatusMessage = "Queue cleared.";
         RefreshStats();
-        _queueStore.Clear();
+        _ = Task.Run(() => _queueStore.Clear());
     }
 
     private void BrowseOutputFolder()
@@ -1791,6 +1961,24 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void RefreshStats()
     {
+        int selected = 0, completed = 0, skipped = 0, failed = _archivedFailedItems.Count;
+        for (var i = 0; i < Queue.Count; i++)
+        {
+            var vm = Queue[i];
+            if (vm.IsSelected) selected++;
+            switch (vm.Status)
+            {
+                case DownloadStatus.Completed: completed++; break;
+                case DownloadStatus.Skipped: skipped++; break;
+                case DownloadStatus.Failed: failed++; break;
+            }
+        }
+
+        _selectedCount = selected;
+        _completedCount = completed;
+        _skippedCount = skipped;
+        _failedCount = failed;
+
         OnPropertyChanged(nameof(TotalCount));
         OnPropertyChanged(nameof(SelectedCount));
         OnPropertyChanged(nameof(CompletedCount));
@@ -1845,7 +2033,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         _autoSyncTimer.Stop();
-        SavePendingQueueSnapshot();
+        _queueSearchDebounce.Stop();
+        _librarySearchDebounce.Stop();
+        _libraryLoadCts?.Cancel();
+        _libraryLoadCts?.Dispose();
+        SavePendingQueueSnapshot(synchronous: true);
         _pauseSource?.Resume();
         _activeCts?.Cancel();
         _activeCts?.Dispose();

@@ -507,6 +507,36 @@ public sealed class V3FeatureTests
         Assert.DoesNotContain('\uD83D', dest);
     }
 
+    [Fact]
+    public void DownloadHistoryStore_VersionMonotonicallyIncrementsOnMutations()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "rmd_ver_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new DownloadHistoryStore(tempDir);
+            var v0 = store.Version;
+
+            var f1 = Path.Combine(tempDir, "a.jpg");
+            File.WriteAllBytes(f1, [1, 2, 3]);
+            store.MarkDownloaded("k1", f1, "sha1", 3);
+            var v1 = store.Version;
+            Assert.True(v1 > v0);
+
+            store.RemoveRecordByPath(f1);
+            var v2 = store.Version;
+            Assert.True(v2 > v1);
+
+            store.Clear();
+            var v3 = store.Version;
+            Assert.True(v3 > v2);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     private static async Task RunFfmpegAsync(string ffmpeg, string[] args)
     {
         var psi = new ProcessStartInfo { FileName = ffmpeg, UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true };

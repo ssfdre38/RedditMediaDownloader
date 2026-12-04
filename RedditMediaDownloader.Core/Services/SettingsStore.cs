@@ -204,8 +204,11 @@ public sealed class DownloadHistoryStore
     private readonly List<(ulong Hash, string Key)> _perceptualIndex = [];
     private bool _dirty;
     private long _lastSaveTicks;
+    private long _version = 1;
 
     public string HistoryPath { get; }
+
+    public long Version => Volatile.Read(ref _version);
 
     public DownloadHistoryStore(string? customDirectory = null)
     {
@@ -338,6 +341,7 @@ public sealed class DownloadHistoryStore
             }
 
             _dirty = true;
+            Interlocked.Increment(ref _version);
         }
     }
 
@@ -354,6 +358,7 @@ public sealed class DownloadHistoryStore
                 oldRec.FileSize = newSize;
                 oldRec.PerceptualHash = perceptualHash;
                 _dirty = true;
+                Interlocked.Increment(ref _version);
             }
         }
 
@@ -393,6 +398,7 @@ public sealed class DownloadHistoryStore
             {
                 RebuildIndexesLocked();
                 _dirty = true;
+                Interlocked.Increment(ref _version);
             }
         }
 
@@ -402,23 +408,39 @@ public sealed class DownloadHistoryStore
     public int PruneMissingFiles()
     {
         var removed = 0;
+        // Take a path snapshot under lock, then run File.Exists OUTSIDE the lock so concurrent reads/downloads never stall!
+        List<(string Key, string Path)> candidates;
         lock (_sync)
         {
-            var deadKeys = _entries
-                .Where(kv => !string.IsNullOrWhiteSpace(kv.Value.LocalPath) && !File.Exists(kv.Value.LocalPath))
-                .Select(kv => kv.Key)
+            candidates = _entries
+                .Where(kv => !string.IsNullOrWhiteSpace(kv.Value.LocalPath))
+                .Select(kv => (kv.Key, kv.Value.LocalPath))
                 .ToList();
+        }
 
-            foreach (var key in deadKeys)
-            {
-                _entries.Remove(key);
-                removed++;
-            }
+        var deadKeys = new List<string>();
+        foreach (var (key, path) in candidates)
+        {
+            if (!File.Exists(path))
+                deadKeys.Add(key);
+        }
 
-            if (removed > 0)
+        if (deadKeys.Count > 0)
+        {
+            lock (_sync)
             {
-                RebuildIndexesLocked();
-                _dirty = true;
+                foreach (var key in deadKeys)
+                {
+                    if (_entries.Remove(key))
+                        removed++;
+                }
+
+                if (removed > 0)
+                {
+                    RebuildIndexesLocked();
+                    _dirty = true;
+                    Interlocked.Increment(ref _version);
+                }
             }
         }
 
@@ -472,6 +494,7 @@ public sealed class DownloadHistoryStore
             _hashToPath.Clear();
             _perceptualIndex.Clear();
             _dirty = false;
+            Interlocked.Increment(ref _version);
         }
 
         AtomicFileWriter.TryDeleteWithRetry(HistoryPath, _ioLock);

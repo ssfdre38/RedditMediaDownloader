@@ -123,7 +123,7 @@ public partial class QuickPreviewWindow : Window
         BuildGalleryFilmstrip(vm);
 
         // 1. Local file on disk
-        if (vm.CanOpenFile && !string.IsNullOrWhiteSpace(vm.LocalFilePath))
+        if (vm.CanOpenFile && !string.IsNullOrWhiteSpace(vm.LocalFilePath) && File.Exists(vm.LocalFilePath))
         {
             var ext = Path.GetExtension(vm.LocalFilePath).ToLowerInvariant();
             if (ext is ".mp4" or ".webm" or ".mov")
@@ -601,10 +601,14 @@ public partial class QuickPreviewWindow : Window
         if (vm.Item.CreatedUtc > DateTimeOffset.UnixEpoch)
             lines.Add($"Posted: {vm.Item.CreatedUtc.ToLocalTime():g}");
 
-        if (vm.CanOpenFile && !string.IsNullOrWhiteSpace(vm.LocalFilePath))
+        if (vm.CanOpenFile && !string.IsNullOrWhiteSpace(vm.LocalFilePath) && File.Exists(vm.LocalFilePath))
         {
-            var size = new FileInfo(vm.LocalFilePath).Length;
-            lines.Add($"File Size: {FileNameHelper.FormatBytes(size)}");
+            try
+            {
+                var size = new FileInfo(vm.LocalFilePath).Length;
+                lines.Add($"File Size: {FileNameHelper.FormatBytes(size)}");
+            }
+            catch { }
             lines.Add($"Saved: {vm.LocalFilePath}");
         }
         else

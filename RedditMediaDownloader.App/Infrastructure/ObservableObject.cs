@@ -1,8 +1,55 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
 
 namespace RedditMediaDownloader.App.Infrastructure;
+
+/// <summary>
+/// ObservableCollection with bulk ReplaceAll/AddRange operations that emit a single
+/// Reset notification instead of O(N²) per-item CollectionChanged + CollectionView shifts.
+/// </summary>
+public sealed class RangeObservableCollection<T> : ObservableCollection<T>
+{
+    public RangeObservableCollection()
+    {
+    }
+
+    public RangeObservableCollection(IEnumerable<T> items) : base(items)
+    {
+    }
+
+    public void AddRange(IEnumerable<T> items)
+    {
+        CheckReentrancy();
+        var added = false;
+        foreach (var item in items)
+        {
+            Items.Add(item);
+            added = true;
+        }
+
+        if (added)
+            RaiseReset();
+    }
+
+    public void ReplaceAll(IEnumerable<T> items)
+    {
+        CheckReentrancy();
+        Items.Clear();
+        foreach (var item in items)
+            Items.Add(item);
+        RaiseReset();
+    }
+
+    private void RaiseReset()
+    {
+        OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+        OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+    }
+}
 
 public abstract class ObservableObject : INotifyPropertyChanged
 {

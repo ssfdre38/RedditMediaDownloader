@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Threading;
 using RedditMediaDownloader.App.Infrastructure;
 using RedditMediaDownloader.Core.Models;
 
@@ -163,7 +164,11 @@ public sealed class MediaItemViewModel : ObservableObject
 
     public bool HasThumbnail => _thumbnail is not null;
 
-    public bool CanOpenFile => !string.IsNullOrWhiteSpace(LocalFilePath) && File.Exists(LocalFilePath);
+    // Pure O(1) in-memory check so WPF binding & command evaluation NEVER perform
+    // synchronous File.Exists() SMB/disk round-trips on the UI thread while scrolling!
+    public bool CanOpenFile =>
+        !string.IsNullOrWhiteSpace(LocalFilePath) &&
+        Status is DownloadStatus.Completed or DownloadStatus.Skipped;
 
     public RelayCommand OpenFileCommand { get; }
     public RelayCommand OpenInPhotosCommand { get; }
@@ -195,17 +200,20 @@ public sealed class MediaItemViewModel : ObservableObject
         if (_thumbnailLoadRequested)
             return;
 
-        // If the local image file is already on disk, decode thumbnail directly offline!
+        // If the local image file is already downloaded, decode thumbnail offline through the
+        // concurrency-gated ThumbnailLoader so fast scrolling never floods an SMB NAS.
         if (CanOpenFile && !string.IsNullOrWhiteSpace(LocalFilePath))
         {
             var ext = Path.GetExtension(LocalFilePath).ToLowerInvariant();
             if (ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".webp" or ".bmp")
             {
                 _thumbnailLoadRequested = true;
-                var localBmp = await LoadLocalThumbnailAsync(LocalFilePath);
+                var localBmp = await loader.LoadLocalAsync(LocalFilePath);
                 if (localBmp is not null)
                 {
-                    Application.Current?.Dispatcher.InvokeAsync(() => Thumbnail = localBmp);
+                    Application.Current?.Dispatcher.InvokeAsync(
+                        () => Thumbnail = localBmp,
+                        DispatcherPriority.Background);
                     return;
                 }
             }
@@ -218,40 +226,15 @@ public sealed class MediaItemViewModel : ObservableObject
         var img = await loader.LoadAsync(Item.ThumbnailUrl, userAgent);
         if (img is not null)
         {
-            Application.Current?.Dispatcher.InvokeAsync(() => Thumbnail = img);
+            Application.Current?.Dispatcher.InvokeAsync(
+                () => Thumbnail = img,
+                DispatcherPriority.Background);
         }
     }
 
-    private static Task<ImageSource?> LoadLocalThumbnailAsync(string path) => Task.Run<ImageSource?>(() =>
-    {
-        try
-        {
-            byte[] bytes;
-            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var copy = new MemoryStream())
-            {
-                fs.CopyTo(copy);
-                bytes = copy.ToArray();
-            }
-            var bmp = new System.Windows.Media.Imaging.BitmapImage();
-            using var ms = new MemoryStream(bytes);
-            bmp.BeginInit();
-            bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-            bmp.DecodePixelWidth = 180;
-            bmp.StreamSource = ms;
-            bmp.EndInit();
-            bmp.Freeze();
-            return bmp;
-        }
-        catch
-        {
-            return null;
-        }
-    });
-
     public void OpenFile()
     {
-        if (!CanOpenFile || string.IsNullOrWhiteSpace(LocalFilePath))
+        if (string.IsNullOrWhiteSpace(LocalFilePath) || !File.Exists(LocalFilePath))
             return;
 
         WindowsMediaOpener.OpenMediaFile(LocalFilePath, Item.Kind, _preferWindowsPhotos());
@@ -259,7 +242,7 @@ public sealed class MediaItemViewModel : ObservableObject
 
     public void OpenInWindowsPhotos()
     {
-        if (!CanOpenFile || string.IsNullOrWhiteSpace(LocalFilePath))
+        if (string.IsNullOrWhiteSpace(LocalFilePath) || !File.Exists(LocalFilePath))
             return;
 
         if (!WindowsMediaOpener.TryOpenInWindowsPhotos(LocalFilePath))
@@ -268,7 +251,7 @@ public sealed class MediaItemViewModel : ObservableObject
 
     public void OpenWithSystemDefault()
     {
-        if (!CanOpenFile || string.IsNullOrWhiteSpace(LocalFilePath))
+        if (string.IsNullOrWhiteSpace(LocalFilePath) || !File.Exists(LocalFilePath))
             return;
 
         WindowsMediaOpener.OpenWithSystemDefault(LocalFilePath);
