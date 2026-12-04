@@ -15,6 +15,9 @@ New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 if (-not $SkipTests) {
     Write-Host "[1/4] Running Release tests..." -ForegroundColor Cyan
     dotnet test (Join-Path $root "RedditMediaDownloader.slnx") -c Release
+    if ($LASTEXITCODE -ne 0) {
+        throw "dotnet test failed with exit code $LASTEXITCODE"
+    }
 }
 
 Write-Host "[2/4] Publishing self-contained single-file ($Runtime) v$Version..." -ForegroundColor Cyan
@@ -27,6 +30,9 @@ dotnet publish $proj -c Release -r $Runtime --self-contained true `
     -p:DebugType=none `
     -p:DebugSymbols=false `
     -o $publishDir
+if ($LASTEXITCODE -ne 0) {
+    throw "dotnet publish failed with exit code $LASTEXITCODE"
+}
 
 $exePath = Join-Path $publishDir "RedditMediaDownloader.exe"
 if (-not (Test-Path $exePath)) {

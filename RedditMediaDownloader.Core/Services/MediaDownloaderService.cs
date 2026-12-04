@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
 using System.Threading.Channels;
@@ -20,6 +21,7 @@ public sealed class MediaDownloaderService : IDisposable
     private readonly HttpClient _http;
     private readonly DownloadHistoryStore _history;
     private readonly IImageProcessor? _imageProcessor;
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _destLocks = new(StringComparer.OrdinalIgnoreCase);
 
     public MediaDownloaderService(DownloadHistoryStore history, IImageProcessor? imageProcessor = null)
     {
@@ -83,7 +85,7 @@ public sealed class MediaDownloaderService : IDisposable
                 {
                     Interlocked.Decrement(ref activeWorkers);
                     if (Interlocked.Increment(ref completedCounter) % 25 == 0)
-                        _history.Save();
+                        TrySaveHistorySafe(TimeSpan.FromSeconds(5), log);
                 }
             });
         }
@@ -91,7 +93,7 @@ public sealed class MediaDownloaderService : IDisposable
         {
             telemetryCts.Cancel();
             try { await telemetryTask; } catch { /* ignore */ }
-            _history.Save();
+            TrySaveHistorySafe(TimeSpan.Zero, log);
         }
     }
 
@@ -139,7 +141,7 @@ public sealed class MediaDownloaderService : IDisposable
                 {
                     Interlocked.Decrement(ref activeWorkers);
                     if (Interlocked.Increment(ref completedCounter) % 25 == 0)
-                        _history.Save();
+                        TrySaveHistorySafe(TimeSpan.FromSeconds(5), log);
                 }
             });
         }
@@ -147,7 +149,7 @@ public sealed class MediaDownloaderService : IDisposable
         {
             telemetryCts.Cancel();
             try { await telemetryTask; } catch { /* ignore */ }
-            _history.Save();
+            TrySaveHistorySafe(TimeSpan.Zero, log);
         }
     }
 
@@ -289,7 +291,8 @@ public sealed class MediaDownloaderService : IDisposable
         TransferSpeedTracker speedTracker,
         CancellationToken ct)
     {
-        var partPath = destPath + ".part";
+        var opTag = Guid.NewGuid().ToString("N")[..8];
+        var partPath = $"{destPath}.{opTag}.part";
         string? convertedTempPath = null;
         string? taggedTempPath = null;
 
@@ -336,8 +339,8 @@ public sealed class MediaDownloaderService : IDisposable
             if (item.FileExtension.Equals(".webp", StringComparison.OrdinalIgnoreCase) &&
                 settings.WebpConversionMode != WebpConversionMode.KeepOriginal)
             {
-                var rawWebpTemp = destPath + ".src.webp";
-                File.Move(partPath, rawWebpTemp, overwrite: true);
+                var rawWebpTemp = $"{destPath}.{opTag}.src.webp";
+                await MoveFileWithRetryAsync(partPath, rawWebpTemp, ct);
                 try
                 {
                     progress?.Report(new DownloadItemProgress(
@@ -356,7 +359,7 @@ public sealed class MediaDownloaderService : IDisposable
                     {
                         // Conversion unavailable — preserve original webp cleanly
                         destPath = Path.ChangeExtension(destPath, ".webp");
-                        File.Move(rawWebpTemp, partPath, overwrite: true);
+                        await MoveFileWithRetryAsync(rawWebpTemp, partPath, ct);
                         activePath = partPath;
                     }
                 }
@@ -393,8 +396,7 @@ public sealed class MediaDownloaderService : IDisposable
                         {
                             // Upgrade existing lower-res file in place!
                             var upgradedPath = destPath;
-                            File.Move(activePath, upgradedPath, overwrite: true);
-                            ApplyPostTimestamp(upgradedPath, item, settings);
+                            await CommitFileToDestinationAsync(activePath, upgradedPath, item, settings, ct);
                             if (!string.Equals(visualMatch.LocalPath, upgradedPath, StringComparison.OrdinalIgnoreCase))
                                 TryDeleteFile(visualMatch.LocalPath);
 
@@ -424,7 +426,7 @@ public sealed class MediaDownloaderService : IDisposable
                 !string.IsNullOrWhiteSpace(ffmpegPath) &&
                 destPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
             {
-                taggedTempPath = destPath + ".tag.mp4";
+                taggedTempPath = $"{destPath}.{opTag}.tag.mp4";
                 try
                 {
                     await FfmpegMuxer.RemuxWithMetadataAsync(ffmpegPath, activePath, taggedTempPath, BuildMetadataTags(item), ct);
@@ -440,8 +442,7 @@ public sealed class MediaDownloaderService : IDisposable
                 }
             }
 
-            File.Move(activePath, destPath, overwrite: true);
-            ApplyPostTimestamp(destPath, item, settings);
+            await CommitFileToDestinationAsync(activePath, destPath, item, settings, ct);
             _history.MarkDownloaded(item.UniqueKey, destPath, sha256, finalSize, item, perceptualHash, imgWidth, imgHeight);
 
             progress?.Report(new DownloadItemProgress(
@@ -519,9 +520,10 @@ public sealed class MediaDownloaderService : IDisposable
             audioUrl = await ProbeLegacyAudioUrlAsync(videoUrl, settings.UserAgent, ct);
         }
 
-        var videoPart = destPath + ".video.part";
-        var audioPart = destPath + ".audio.part";
-        var muxPart = destPath + ".mux.mp4";
+        var opTag = Guid.NewGuid().ToString("N")[..8];
+        var videoPart = $"{destPath}.{opTag}.video.part";
+        var audioPart = $"{destPath}.{opTag}.audio.part";
+        var muxPart = $"{destPath}.{opTag}.mux.mp4";
 
         try
         {
@@ -633,8 +635,7 @@ public sealed class MediaDownloaderService : IDisposable
             return;
         }
 
-        File.Move(sourceTempPath, destPath, overwrite: true);
-        ApplyPostTimestamp(destPath, item, settings);
+        await CommitFileToDestinationAsync(sourceTempPath, destPath, item, settings, ct);
         _history.MarkDownloaded(item.UniqueKey, destPath, sha256, finalSize, item);
 
         var statusLabel = string.IsNullOrWhiteSpace(note)
@@ -655,7 +656,8 @@ public sealed class MediaDownloaderService : IDisposable
         Action<string>? log,
         CancellationToken ct)
     {
-        var tempOut = destPath + ".mux.mp4";
+        var opTag = Guid.NewGuid().ToString("N")[..8];
+        var tempOut = $"{destPath}.{opTag}.mux.mp4";
         try
         {
             progress?.Report(new DownloadItemProgress(
@@ -701,7 +703,7 @@ public sealed class MediaDownloaderService : IDisposable
         using var hasher = computeHash ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
 
         await using var input = await resp.Content.ReadAsStreamAsync(ct);
-        await using var output = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+        await using var output = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.Read, 81920, useAsync: true);
 
         var buffer = new byte[65536];
         long downloaded = 0;
@@ -733,9 +735,63 @@ public sealed class MediaDownloaderService : IDisposable
 
     private static async Task<string> ComputeFileSha256Async(string filePath, CancellationToken ct)
     {
-        await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+        await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, useAsync: true);
         var hash = await SHA256.HashDataAsync(stream, ct);
         return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private void TrySaveHistorySafe(TimeSpan minInterval, Action<string>? log)
+    {
+        try
+        {
+            _history.SaveIfDirty(minInterval);
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"Warning: deferred history save ({ex.Message})");
+        }
+    }
+
+    private async Task CommitFileToDestinationAsync(
+        string sourceTempPath,
+        string destPath,
+        MediaItem item,
+        AppSettings settings,
+        CancellationToken ct)
+    {
+        var lockKey = Path.GetFullPath(destPath);
+        var gate = _destLocks.GetOrAdd(lockKey, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            await MoveFileWithRetryAsync(sourceTempPath, destPath, ct);
+            ApplyPostTimestamp(destPath, item, settings);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static async Task MoveFileWithRetryAsync(string sourcePath, string destPath, CancellationToken ct)
+    {
+        const int maxAttempts = 6;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                File.Move(sourcePath, destPath, overwrite: true);
+                return;
+            }
+            catch (IOException) when (attempt < maxAttempts)
+            {
+                await Task.Delay(60 * attempt, ct);
+            }
+            catch (UnauthorizedAccessException) when (attempt < maxAttempts)
+            {
+                await Task.Delay(60 * attempt, ct);
+            }
+        }
     }
 
     private static MediaMetadataTags BuildMetadataTags(MediaItem item) => new(

@@ -327,6 +327,137 @@ public sealed class V3FeatureTests
         Assert.Equal(@"C:\Media\u_bob\p303_Profile Sketch.png", FileNameHelper.BuildDestinationPath(settings, profileSelfSubPost));
     }
 
+    [Fact]
+    public async Task DownloadHistoryStore_ConcurrentParallelSaves_NeverThrowFileLockException()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "rmd_hist_stress_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new DownloadHistoryStore(tempDir);
+
+            // Seed enough entries so serialization takes noticeable disk/CPU time
+            for (var i = 0; i < 400; i++)
+                store.MarkDownloaded($"seed_{i}", Path.Combine(tempDir, $"f_{i}.jpg"), $"sha_{i:D8}", 12345);
+
+            var tasks = Enumerable.Range(0, 10).Select(worker => Task.Run(() =>
+            {
+                for (var iter = 0; iter < 15; iter++)
+                {
+                    store.MarkDownloaded($"w{worker}_i{iter}", Path.Combine(tempDir, $"w{worker}_{iter}.jpg"), $"hash_{worker}_{iter}", 4096);
+                    if (iter % 2 == 0)
+                        store.Save();
+                    else
+                        store.SaveIfDirty(TimeSpan.Zero);
+                }
+            })).ToArray();
+
+            await Task.WhenAll(tasks);
+
+            var reloaded = new DownloadHistoryStore(tempDir);
+            Assert.Equal(400 + 10 * 15, reloaded.Count);
+            Assert.Empty(Directory.GetFiles(tempDir, "*.tmp"));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DownloadBatch_ConcurrentItemsTargetingSameDestinationPath_NoFileLockErrors()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "rmd_samepath_stress_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        var port = GetFreePort();
+        var prefix = $"http://127.0.0.1:{port}/";
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(prefix);
+        listener.Start();
+
+        using var cts = new CancellationTokenSource();
+        var serverTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); }
+                catch { break; }
+
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var payload = new byte[16384];
+                        Random.Shared.NextBytes(payload);
+                        ctx.Response.ContentType = "image/jpeg";
+                        ctx.Response.ContentLength64 = payload.Length;
+                        await ctx.Response.OutputStream.WriteAsync(payload);
+                        ctx.Response.Close();
+                    }
+                    catch { }
+                });
+            }
+        });
+
+        try
+        {
+            var history = new DownloadHistoryStore(Path.Combine(tempDir, "state"));
+            using var downloader = new MediaDownloaderService(history);
+            var settings = new AppSettings
+            {
+                OutputDirectory = Path.Combine(tempDir, "out"),
+                FolderOrganization = FolderOrganization.Flat,
+                SkipExisting = false,
+                UseHistoryTracking = false,
+                EnableContentHashDeduplication = false,
+                EnablePerceptualDeduplication = false,
+                MaxConcurrency = 8
+            };
+
+            // 8 distinct items all resolving to the EXACT same destination filename simultaneously!
+            var items = Enumerable.Range(1, 8).Select(i => new MediaItem
+            {
+                UniqueKey = $"collide_{i}",
+                PostId = "sameid",
+                Subreddit = "pics",
+                Author = "tester",
+                PostTitle = "Same Target File",
+                PostPermalink = "https://reddit.com/r/pics/comments/sameid/",
+                Kind = MediaKind.Image,
+                MediaUrl = $"{prefix}img_{i}.jpg",
+                FileExtension = ".jpg",
+                SuggestedFileName = "sameid_Same Target File.jpg"
+            }).ToList();
+
+            var errors = new List<string>();
+            var completed = 0;
+            var progress = new SyncProgress<DownloadItemProgress>(p =>
+            {
+                if (p.Status == DownloadStatus.Failed)
+                    lock (errors) errors.Add(p.ErrorMessage ?? "Failed");
+                else if (p.Status == DownloadStatus.Completed)
+                    Interlocked.Increment(ref completed);
+            });
+
+            await downloader.DownloadBatchAsync(items, settings, progress);
+
+            var expectedPath = FileNameHelper.BuildDestinationPath(settings, items[0]);
+            Assert.Empty(errors);
+            Assert.Equal(8, completed);
+            Assert.True(File.Exists(expectedPath));
+            Assert.Empty(Directory.GetFiles(settings.OutputDirectory, "*.part"));
+        }
+        finally
+        {
+            cts.Cancel();
+            listener.Stop();
+            try { await serverTask; } catch { }
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     private static async Task RunFfmpegAsync(string ffmpeg, string[] args)
     {
         var psi = new ProcessStartInfo { FileName = ffmpeg, UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true };

@@ -4,6 +4,106 @@ using RedditMediaDownloader.Core.Models;
 
 namespace RedditMediaDownloader.Core.Services;
 
+/// <summary>
+/// Thread-safe atomic file writer that uses a unique temp file per write and retries
+/// transient Windows sharing violations (e.g., Windows Defender / Search Indexer scans).
+/// </summary>
+internal static class AtomicFileWriter
+{
+    public static void WriteAllTextAtomic(string targetPath, string content, Lock fileLock)
+    {
+        var dir = Path.GetDirectoryName(targetPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+
+        lock (fileLock)
+        {
+            var tempPath = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllText(tempPath, content);
+
+                const int maxAttempts = 6;
+                for (var attempt = 1; attempt <= maxAttempts; attempt++)
+                {
+                    try
+                    {
+                        File.Move(tempPath, targetPath, overwrite: true);
+                        return;
+                    }
+                    catch (IOException) when (attempt < maxAttempts)
+                    {
+                        Thread.Sleep(40 * attempt);
+                    }
+                    catch (UnauthorizedAccessException) when (attempt < maxAttempts)
+                    {
+                        Thread.Sleep(40 * attempt);
+                    }
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                        File.Delete(tempPath);
+                }
+                catch
+                {
+                    // Ignore cleanup errors
+                }
+            }
+        }
+    }
+
+    public static string? ReadAllTextShared(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+
+        const int maxAttempts = 4;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(fs);
+                return reader.ReadToEnd();
+            }
+            catch (IOException) when (attempt < maxAttempts)
+            {
+                Thread.Sleep(35 * attempt);
+            }
+        }
+
+        return null;
+    }
+
+    public static void TryDeleteWithRetry(string path, Lock fileLock)
+    {
+        lock (fileLock)
+        {
+            for (var attempt = 1; attempt <= 4; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(path))
+                        File.Delete(path);
+                    return;
+                }
+                catch (IOException) when (attempt < 4)
+                {
+                    Thread.Sleep(35 * attempt);
+                }
+                catch
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 public sealed class SettingsStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -11,6 +111,8 @@ public sealed class SettingsStore
         WriteIndented = true,
         Converters = { new JsonStringEnumConverter() }
     };
+
+    private readonly Lock _ioLock = new();
 
     public string SettingsPath { get; }
 
@@ -26,9 +128,9 @@ public sealed class SettingsStore
     {
         try
         {
-            if (File.Exists(SettingsPath))
+            var json = AtomicFileWriter.ReadAllTextShared(SettingsPath);
+            if (!string.IsNullOrWhiteSpace(json))
             {
-                var json = File.ReadAllText(SettingsPath);
                 var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
                 if (loaded is not null)
                 {
@@ -51,10 +153,6 @@ public sealed class SettingsStore
 
     public void Save(AppSettings settings)
     {
-        var dir = Path.GetDirectoryName(SettingsPath);
-        if (!string.IsNullOrWhiteSpace(dir))
-            Directory.CreateDirectory(dir);
-
         // Encrypt OAuth client secret via Windows DPAPI before persisting to disk
         var toPersist = settings.Clone();
         if (!string.IsNullOrWhiteSpace(toPersist.OAuthClientSecret))
@@ -67,10 +165,8 @@ public sealed class SettingsStore
             toPersist.EncryptedOAuthClientSecret = string.Empty;
         }
 
-        var tempPath = SettingsPath + ".tmp";
         var json = JsonSerializer.Serialize(toPersist, JsonOptions);
-        File.WriteAllText(tempPath, json);
-        File.Move(tempPath, SettingsPath, overwrite: true);
+        AtomicFileWriter.WriteAllTextAtomic(SettingsPath, json, _ioLock);
     }
 }
 
@@ -97,14 +193,17 @@ public sealed class DownloadHistoryStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        WriteIndented = true,
+        WriteIndented = false,
         Converters = { new JsonStringEnumConverter() }
     };
 
     private readonly Lock _sync = new();
+    private readonly Lock _ioLock = new();
     private readonly Dictionary<string, HistoryRecord> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _hashToPath = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(ulong Hash, string Key)> _perceptualIndex = [];
+    private bool _dirty;
+    private long _lastSaveTicks;
 
     public string HistoryPath { get; }
 
@@ -237,6 +336,8 @@ public sealed class DownloadHistoryStore
                 _perceptualIndex.RemoveAll(e => e.Key.Equals(uniqueKey, StringComparison.OrdinalIgnoreCase));
                 _perceptualIndex.Add((ph, uniqueKey));
             }
+
+            _dirty = true;
         }
     }
 
@@ -252,6 +353,7 @@ public sealed class DownloadHistoryStore
                 oldRec.Height = newHeight;
                 oldRec.FileSize = newSize;
                 oldRec.PerceptualHash = perceptualHash;
+                _dirty = true;
             }
         }
 
@@ -287,7 +389,11 @@ public sealed class DownloadHistoryStore
                 _entries.Remove(k);
                 changed = true;
             }
-            if (changed) RebuildIndexesLocked();
+            if (changed)
+            {
+                RebuildIndexesLocked();
+                _dirty = true;
+            }
         }
 
         if (changed) Save();
@@ -309,7 +415,11 @@ public sealed class DownloadHistoryStore
                 removed++;
             }
 
-            RebuildIndexesLocked();
+            if (removed > 0)
+            {
+                RebuildIndexesLocked();
+                _dirty = true;
+            }
         }
 
         if (removed > 0)
@@ -318,21 +428,40 @@ public sealed class DownloadHistoryStore
         return removed;
     }
 
-    public void Save()
+    /// <summary>
+    /// Saves only if changes occurred and at least <paramref name="minInterval"/> has elapsed
+    /// since the previous write, avoiding redundant multi-megabyte disk writes during fast sweeps.
+    /// </summary>
+    public void SaveIfDirty(TimeSpan minInterval)
     {
-        Dictionary<string, HistoryRecord> snapshot;
         lock (_sync)
         {
-            snapshot = new Dictionary<string, HistoryRecord>(_entries, StringComparer.OrdinalIgnoreCase);
+            if (!_dirty)
+                return;
+
+            var elapsedMs = Environment.TickCount64 - _lastSaveTicks;
+            if (_lastSaveTicks > 0 && elapsedMs < minInterval.TotalMilliseconds)
+                return;
         }
 
-        var dir = Path.GetDirectoryName(HistoryPath);
-        if (!string.IsNullOrWhiteSpace(dir))
-            Directory.CreateDirectory(dir);
+        Save();
+    }
 
-        var tempPath = HistoryPath + ".tmp";
-        File.WriteAllText(tempPath, JsonSerializer.Serialize(snapshot, JsonOptions));
-        File.Move(tempPath, HistoryPath, overwrite: true);
+    public void Save()
+    {
+        lock (_ioLock)
+        {
+            Dictionary<string, HistoryRecord> snapshot;
+            lock (_sync)
+            {
+                snapshot = new Dictionary<string, HistoryRecord>(_entries, StringComparer.OrdinalIgnoreCase);
+                _dirty = false;
+                _lastSaveTicks = Environment.TickCount64;
+            }
+
+            var json = JsonSerializer.Serialize(snapshot, JsonOptions);
+            AtomicFileWriter.WriteAllTextAtomic(HistoryPath, json, _ioLock);
+        }
     }
 
     public void Clear()
@@ -342,14 +471,10 @@ public sealed class DownloadHistoryStore
             _entries.Clear();
             _hashToPath.Clear();
             _perceptualIndex.Clear();
+            _dirty = false;
         }
 
-        try
-        {
-            if (File.Exists(HistoryPath))
-                File.Delete(HistoryPath);
-        }
-        catch { }
+        AtomicFileWriter.TryDeleteWithRetry(HistoryPath, _ioLock);
     }
 
     private void RebuildIndexesLocked()
@@ -369,10 +494,10 @@ public sealed class DownloadHistoryStore
     {
         try
         {
-            if (!File.Exists(HistoryPath))
+            var json = AtomicFileWriter.ReadAllTextShared(HistoryPath);
+            if (string.IsNullOrWhiteSpace(json))
                 return;
 
-            var json = File.ReadAllText(HistoryPath);
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 return;
@@ -403,6 +528,7 @@ public sealed class DownloadHistoryStore
                     }
                 }
                 RebuildIndexesLocked();
+                _dirty = false;
             }
         }
         catch { }
@@ -416,6 +542,8 @@ public sealed class WatchlistStore
         WriteIndented = true,
         Converters = { new JsonStringEnumConverter() }
     };
+
+    private readonly Lock _ioLock = new();
 
     public string WatchlistPath { get; }
 
@@ -431,11 +559,9 @@ public sealed class WatchlistStore
     {
         try
         {
-            if (File.Exists(WatchlistPath))
-            {
-                var json = File.ReadAllText(WatchlistPath);
+            var json = AtomicFileWriter.ReadAllTextShared(WatchlistPath);
+            if (!string.IsNullOrWhiteSpace(json))
                 return JsonSerializer.Deserialize<List<WatchlistEntry>>(json, JsonOptions) ?? [];
-            }
         }
         catch { }
 
@@ -444,13 +570,8 @@ public sealed class WatchlistStore
 
     public void Save(IEnumerable<WatchlistEntry> entries)
     {
-        var dir = Path.GetDirectoryName(WatchlistPath);
-        if (!string.IsNullOrWhiteSpace(dir))
-            Directory.CreateDirectory(dir);
-
-        var tempPath = WatchlistPath + ".tmp";
-        File.WriteAllText(tempPath, JsonSerializer.Serialize(entries.ToList(), JsonOptions));
-        File.Move(tempPath, WatchlistPath, overwrite: true);
+        var json = JsonSerializer.Serialize(entries.ToList(), JsonOptions);
+        AtomicFileWriter.WriteAllTextAtomic(WatchlistPath, json, _ioLock);
     }
 }
 
@@ -461,6 +582,8 @@ public sealed class QueuePersistenceStore
         WriteIndented = false,
         Converters = { new JsonStringEnumConverter() }
     };
+
+    private readonly Lock _ioLock = new();
 
     public string PendingQueuePath { get; }
 
@@ -476,11 +599,9 @@ public sealed class QueuePersistenceStore
     {
         try
         {
-            if (File.Exists(PendingQueuePath))
-            {
-                var json = File.ReadAllText(PendingQueuePath);
+            var json = AtomicFileWriter.ReadAllTextShared(PendingQueuePath);
+            if (!string.IsNullOrWhiteSpace(json))
                 return JsonSerializer.Deserialize<List<MediaItem>>(json, JsonOptions) ?? [];
-            }
         }
         catch { }
 
@@ -496,22 +617,12 @@ public sealed class QueuePersistenceStore
             return;
         }
 
-        var dir = Path.GetDirectoryName(PendingQueuePath);
-        if (!string.IsNullOrWhiteSpace(dir))
-            Directory.CreateDirectory(dir);
-
-        var tempPath = PendingQueuePath + ".tmp";
-        File.WriteAllText(tempPath, JsonSerializer.Serialize(list, JsonOptions));
-        File.Move(tempPath, PendingQueuePath, overwrite: true);
+        var json = JsonSerializer.Serialize(list, JsonOptions);
+        AtomicFileWriter.WriteAllTextAtomic(PendingQueuePath, json, _ioLock);
     }
 
     public void Clear()
     {
-        try
-        {
-            if (File.Exists(PendingQueuePath))
-                File.Delete(PendingQueuePath);
-        }
-        catch { }
+        AtomicFileWriter.TryDeleteWithRetry(PendingQueuePath, _ioLock);
     }
 }

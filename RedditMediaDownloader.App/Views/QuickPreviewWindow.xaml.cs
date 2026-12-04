@@ -134,7 +134,8 @@ public partial class QuickPreviewWindow : Window
 
             if (ext == ".gif")
             {
-                await LoadAndPlayGifBytesAsync(await File.ReadAllBytesAsync(vm.LocalFilePath, ct), vm, ct);
+                var gifBytes = await Task.Run(() => ReadFileBytesShared(vm.LocalFilePath), ct);
+                await LoadAndPlayGifBytesAsync(gifBytes, vm, ct);
                 RestartSlideshowTimerIfActive();
                 return;
             }
@@ -828,11 +829,19 @@ public partial class QuickPreviewWindow : Window
     private static bool IsGifHeader(byte[] bytes) =>
         bytes.Length >= 6 && bytes[0] == (byte)'G' && bytes[1] == (byte)'I' && bytes[2] == (byte)'F';
 
+    private static byte[] ReadFileBytesShared(string filePath)
+    {
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var ms = new MemoryStream();
+        fs.CopyTo(ms);
+        return ms.ToArray();
+    }
+
     private static Task<BitmapImage?> LoadLocalBitmapAsync(string filePath) => Task.Run(() =>
     {
         try
         {
-            return DecodeStaticBitmapSync(File.ReadAllBytes(filePath));
+            return DecodeStaticBitmapSync(ReadFileBytesShared(filePath));
         }
         catch { return null; }
     });

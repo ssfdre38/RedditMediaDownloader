@@ -44,7 +44,7 @@ public sealed class WicImageProcessor(Func<string?> ffmpegPathProvider) : IImage
 
         try
         {
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var decoder = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
             if (decoder.Frames.Count == 0)
                 return null;
@@ -80,7 +80,7 @@ public sealed class WicImageProcessor(Func<string?> ffmpegPathProvider) : IImage
     {
         try
         {
-            using var fs = new FileStream(sourceWebpPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var fs = new FileStream(sourceWebpPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var decoder = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
             if (decoder.Frames.Count == 0)
                 return false;

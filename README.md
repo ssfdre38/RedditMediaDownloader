@@ -6,8 +6,8 @@ A flagship Windows desktop GUI built in .NET 10 and WPF for downloading **media 
 
 Grab the latest build from **[GitHub Releases](https://github.com/ssfdre38/RedditMediaDownloader/releases/latest)** — both builds are self-contained (no `.NET` install required):
 
-- **Windows Installer (`RedditMediaDownloader-v3.0.0-win-x64-Setup.exe`)** — Recommended. Installs per-user (no admin required) or system-wide with Start Menu / Desktop shortcuts and clean uninstall.
-- **Portable Standalone (`RedditMediaDownloader-v3.0.0-win-x64-Portable.exe` / `.zip`)** — Zero-install single executable; just run anywhere.
+- **Windows Installer (`RedditMediaDownloader-v3.0.1-win-x64-Setup.exe`)** — Recommended. Installs per-user (no admin required) or system-wide with Start Menu / Desktop shortcuts and clean uninstall.
+- **Portable Standalone (`RedditMediaDownloader-v3.0.1-win-x64-Portable.exe` / `.zip`)** — Zero-install single executable; just run anywhere.
 
 > **Optional for `v.redd.it` video + audio muxing & MP4 tagging:** Install FFmpeg (`winget install Gyan.FFmpeg`) or place `ffmpeg.exe` on your `PATH`. The app automatically detects FFmpeg on startup.
 

@@ -226,7 +226,13 @@ public sealed class MediaItemViewModel : ObservableObject
     {
         try
         {
-            var bytes = File.ReadAllBytes(path);
+            byte[] bytes;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var copy = new MemoryStream())
+            {
+                fs.CopyTo(copy);
+                bytes = copy.ToArray();
+            }
             var bmp = new System.Windows.Media.Imaging.BitmapImage();
             using var ms = new MemoryStream(bytes);
             bmp.BeginInit();
