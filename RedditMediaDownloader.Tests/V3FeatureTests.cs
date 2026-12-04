@@ -458,6 +458,55 @@ public sealed class V3FeatureTests
         }
     }
 
+    [Fact]
+    public void FileNameHelper_EmojiTruncationNonCharsAndSmbLimits_NeverEmitIllegalSurrogates()
+    {
+        // Emoji sits right across index 63/64 — old Substring(0, 64) sliced the UTF-16 surrogate pair in half!
+        var titleWithSplitEmoji = new string('a', 63) + "🔥🚀✨" + " trailing text";
+        var sanitized = FileNameHelper.SanitizeSegment(titleWithSplitEmoji, "media", 64);
+
+        // Must be 100% valid Unicode (zero unpaired surrogates) so Linux/Samba SMB never throws Win32 582
+        Assert.True(sanitized.Length <= 64);
+        Assert.Equal(new string('a', 63), sanitized);
+        foreach (var ch in sanitized)
+            Assert.False(char.IsSurrogate(ch));
+
+        // Direct unpaired surrogates + Unicode noncharacters (0xFFFF, 0xFFFE, 0xFDD0) + BiDi format + C1 controls
+        var toxic = "Hello\uD83DWorld\uDC00Test\uFFFF\uFFFE\uFDD0\u202E\u0085End";
+        var cleanedToxic = FileNameHelper.SanitizeSegment(toxic, "media", 64);
+        Assert.Equal("HelloWorldTest End", cleanedToxic);
+
+        // Many 4-byte emojis must stay well within Linux/Samba's 255-byte NAME_MAX limit
+        var allEmojis = string.Concat(Enumerable.Repeat("🔥", 50));
+        var bounded = FileNameHelper.SanitizeSegment(allEmojis, "media", 64, maxUtf8Bytes: 120);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(bounded) <= 120);
+        Assert.True(System.Text.Rune.IsValid(bounded[0]) || char.IsHighSurrogate(bounded[0]));
+        Assert.Equal(bounded, System.Text.Encoding.UTF8.GetString(System.Text.Encoding.UTF8.GetBytes(bounded)));
+
+        // Imgur query-bearing extensions like ".jpg?1" must normalize cleanly without '?'
+        Assert.Equal(".jpg", FileNameHelper.NormalizeExtension(".jpg?1"));
+        Assert.Equal(".png", FileNameHelper.NormalizeExtension("png?width=800#frag"));
+
+        // Pre-existing queued item with a broken surrogate in SuggestedFileName must be healed by BuildDestinationPath
+        var brokenItem = new MediaItem
+        {
+            UniqueKey = "broken_1",
+            PostId = "p999",
+            Subreddit = "pics",
+            Author = "user",
+            PostTitle = titleWithSplitEmoji,
+            PostPermalink = "https://reddit.com/r/pics/comments/p999/",
+            Kind = MediaKind.Image,
+            MediaUrl = "https://i.redd.it/p999.jpg",
+            FileExtension = ".jpg?1",
+            SuggestedFileName = "p999_" + new string('x', 58) + "\uD83D.jpg?1"
+        };
+        var dest = FileNameHelper.BuildDestinationPath(new AppSettings { OutputDirectory = @"N:\private\reddit" }, brokenItem);
+        Assert.EndsWith(".jpg", dest);
+        Assert.DoesNotContain('?', dest);
+        Assert.DoesNotContain('\uD83D', dest);
+    }
+
     private static async Task RunFfmpegAsync(string ffmpeg, string[] args)
     {
         var psi = new ProcessStartInfo { FileName = ffmpeg, UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true };

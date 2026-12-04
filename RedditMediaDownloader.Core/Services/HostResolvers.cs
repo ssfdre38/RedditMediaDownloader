@@ -239,11 +239,12 @@ public sealed partial class ImgurHostResolver : IMediaHostResolver
         foreach (var entry in images.EnumerateArray())
         {
             var hash = entry.TryGetProperty("hash", out var hEl) && hEl.ValueKind == JsonValueKind.String ? hEl.GetString() : null;
-            var ext = entry.TryGetProperty("ext", out var eEl) && eEl.ValueKind == JsonValueKind.String ? eEl.GetString() : ".jpg";
-            if (string.IsNullOrWhiteSpace(hash) || string.IsNullOrWhiteSpace(ext))
+            var rawExt = entry.TryGetProperty("ext", out var eEl) && eEl.ValueKind == JsonValueKind.String ? eEl.GetString() : ".jpg";
+            if (string.IsNullOrWhiteSpace(hash) || string.IsNullOrWhiteSpace(rawExt))
                 continue;
 
-            var cleanExt = ext.Equals(".gifv", StringComparison.OrdinalIgnoreCase) ? ".mp4" : ext.ToLowerInvariant();
+            var normalizedExt = FileNameHelper.NormalizeExtension(rawExt);
+            var cleanExt = normalizedExt.Equals(".gifv", StringComparison.OrdinalIgnoreCase) ? ".mp4" : normalizedExt;
             var url = $"https://i.imgur.com/{hash}{cleanExt}";
             int? w = entry.TryGetProperty("width", out var wEl) && wEl.TryGetInt32(out var wi) ? wi : null;
             int? h = entry.TryGetProperty("height", out var htEl) && htEl.TryGetInt32(out var hi) ? hi : null;

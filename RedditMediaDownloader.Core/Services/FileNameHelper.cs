@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using RedditMediaDownloader.Core.Models;
@@ -21,23 +22,54 @@ public static partial class FileNameHelper
     [GeneratedRegex(@"\s+")]
     private static partial Regex MultiWhitespaceRegex();
 
-    public static string SanitizeSegment(string? input, string fallback = "untitled", int maxLength = 64)
+    public static string SanitizeSegment(string? input, string fallback = "untitled", int maxLength = 64, int maxUtf8Bytes = 120)
     {
         if (string.IsNullOrWhiteSpace(input))
             return fallback;
 
         var invalid = Path.GetInvalidFileNameChars();
         var sb = new StringBuilder(input.Length);
-        foreach (var ch in input)
+
+        // Iterate by valid Unicode scalar values (Rune) so unpaired UTF-16 surrogates
+        // can NEVER pass through (Linux/Samba SMB rejects lone surrogates with Win32 582).
+        for (var i = 0; i < input.Length; )
         {
-            if (ch < 32 || Array.IndexOf(invalid, ch) >= 0)
+            if (!Rune.TryGetRuneAt(input, i, out var rune))
+            {
+                // Unpaired surrogate code unit — drop it cleanly
+                i++;
+                continue;
+            }
+
+            i += rune.Utf16SequenceLength;
+            var val = rune.Value;
+
+            // Drop C0/DEL/C1 control chars and Unicode noncharacters (0xFDD0-0xFDEF, *FFFE, *FFFF)
+            if (val < 0x20 || val == 0x7F || (val >= 0x80 && val <= 0x9F) ||
+                (val >= 0xFDD0 && val <= 0xFDEF) || (val & 0xFFFE) == 0xFFFE)
             {
                 sb.Append(' ');
+                continue;
             }
-            else
+
+            // Drop invisible format / BiDi override / zero-width / variation selector characters
+            // and unassigned/private-use/surrogate categories that SMB/NAS filesystems may reject
+            var cat = Rune.GetUnicodeCategory(rune);
+            if (cat is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.Surrogate
+                or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned)
             {
-                sb.Append(ch);
+                continue;
             }
+
+            // Replace Windows & SMB illegal filename punctuation
+            if (val <= 0x7F && (Array.IndexOf(invalid, (char)val) >= 0 ||
+                val is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*'))
+            {
+                sb.Append(' ');
+                continue;
+            }
+
+            sb.Append(rune.ToString());
         }
 
         var cleaned = MultiWhitespaceRegex().Replace(sb.ToString(), " ").Trim();
@@ -46,8 +78,9 @@ public static partial class FileNameHelper
         if (string.IsNullOrWhiteSpace(cleaned))
             cleaned = fallback;
 
-        if (cleaned.Length > maxLength)
-            cleaned = cleaned[..maxLength].TrimEnd('.', ' ');
+        // Truncate cleanly on whole Unicode scalar (Rune) boundaries so we NEVER slice an emoji
+        // surrogate pair in half AND stay safely under Linux/Samba's 255-byte NAME_MAX limit.
+        cleaned = TruncateOnRuneBoundary(cleaned, maxLength, maxUtf8Bytes).TrimEnd('.', ' ');
 
         if (string.IsNullOrWhiteSpace(cleaned))
             cleaned = fallback;
@@ -56,6 +89,52 @@ public static partial class FileNameHelper
             cleaned = "_" + cleaned;
 
         return cleaned;
+    }
+
+    public static string SanitizeAsciiSegment(string? input, string fallback = "media", int maxLength = 48)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            return fallback;
+
+        var sb = new StringBuilder(Math.Min(input.Length, maxLength));
+        foreach (var ch in input)
+        {
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch is '_' or '-')
+                sb.Append(ch);
+            else if (ch == ' ' && sb.Length > 0 && sb[^1] != '_')
+                sb.Append('_');
+
+            if (sb.Length >= maxLength)
+                break;
+        }
+
+        var result = sb.ToString().Trim('_', '-', '.');
+        if (string.IsNullOrWhiteSpace(result))
+            result = fallback;
+        if (ReservedWindowsNames.Contains(result))
+            result = "_" + result;
+        return result;
+    }
+
+    private static string TruncateOnRuneBoundary(string text, int maxUtf16Chars, int maxUtf8Bytes)
+    {
+        var charCount = 0;
+        var byteCount = 0;
+        var sb = new StringBuilder(Math.Min(text.Length, maxUtf16Chars));
+
+        foreach (var rune in text.EnumerateRunes())
+        {
+            var nextChars = charCount + rune.Utf16SequenceLength;
+            var nextBytes = byteCount + rune.Utf8SequenceLength;
+            if (nextChars > maxUtf16Chars || nextBytes > maxUtf8Bytes)
+                break;
+
+            sb.Append(rune.ToString());
+            charCount = nextChars;
+            byteCount = nextBytes;
+        }
+
+        return sb.ToString();
     }
 
     public static string GetExtensionFromUrl(string? url, string fallback = ".jpg")
@@ -208,9 +287,24 @@ public static partial class FileNameHelper
             return Path.Combine(baseDir, galleryFolder, itemFile);
         }
 
+        // Re-sanitize SuggestedFileName stem + extension so even items restored from an older
+        // pending_queue.json cannot carry unpaired surrogates or invalid extension characters.
+        var safeExt = NormalizeExtension(effectiveItem.FileExtension);
+        var rawSuggested = effectiveItem.SuggestedFileName ?? string.Empty;
+        var rawStem = !string.IsNullOrEmpty(effectiveItem.FileExtension) &&
+                      rawSuggested.EndsWith(effectiveItem.FileExtension, StringComparison.OrdinalIgnoreCase)
+            ? rawSuggested[..^effectiveItem.FileExtension.Length]
+            : rawSuggested.EndsWith(safeExt, StringComparison.OrdinalIgnoreCase)
+                ? rawSuggested[..^safeExt.Length]
+                : Path.GetFileNameWithoutExtension(rawSuggested);
+        var safeStem = string.IsNullOrWhiteSpace(rawStem)
+            ? $"{SanitizeSegment(effectiveItem.PostId, "post", 24)}_{SanitizeSegment(effectiveItem.PostTitle, "media", 64)}"
+            : SanitizeSegment(rawStem, SanitizeSegment(effectiveItem.PostId, "media", 24), 92, 160);
+        var safeFileName = $"{safeStem}{safeExt}";
+
         var fileName = settings.FolderOrganization == FolderOrganization.Flat
-            ? $"{safeSub}_{effectiveItem.SuggestedFileName}"
-            : effectiveItem.SuggestedFileName;
+            ? $"{safeSub}_{safeFileName}"
+            : safeFileName;
 
         return Path.Combine(baseDir, fileName);
     }
@@ -349,11 +443,63 @@ public static partial class FileNameHelper
         return Path.Combine([root, .. renderedSegments]);
     }
 
-    private static string NormalizeExtension(string extension)
+    public static string BuildAsciiFallbackDestinationPath(string originalDestPath, MediaItem item, AppSettings settings)
+    {
+        var ext = NormalizeExtension(item.FileExtension);
+        if (settings.WebpConversionMode != WebpConversionMode.KeepOriginal &&
+            ext.Equals(".webp", StringComparison.OrdinalIgnoreCase))
+        {
+            ext = settings.WebpConversionMode == WebpConversionMode.ConvertToPng ? ".png" : ".jpg";
+        }
+
+        var dir = Path.GetDirectoryName(originalDestPath);
+        if (string.IsNullOrWhiteSpace(dir))
+            dir = settings.OutputDirectory;
+
+        // If the immediate folder (e.g. a gallery folder with exotic Unicode chars) might itself be rejected,
+        // replace the gallery leaf folder with an ASCII-safe PostId folder.
+        var safeId = SanitizeAsciiSegment(item.PostId, "post", 24);
+        if (item.IsPartOfMultiItemGallery && settings.PutGalleriesInOwnFolder)
+        {
+            var parent = Path.GetDirectoryName(dir);
+            if (!string.IsNullOrWhiteSpace(parent))
+                dir = Path.Combine(parent, safeId);
+            var itemFile = BuildGalleryItemFileName(item.GalleryIndex, item.GalleryTotal, ext);
+            return Path.Combine(dir, itemFile);
+        }
+
+        var suffix = item.GalleryTotal > 1 && item.GalleryIndex > 0
+            ? $"_{item.GalleryIndex:D2}"
+            : string.Empty;
+        return Path.Combine(dir, $"{safeId}{suffix}{ext}");
+    }
+
+    public static string NormalizeExtension(string? extension)
     {
         if (string.IsNullOrWhiteSpace(extension))
             return ".jpg";
-        return extension.StartsWith('.') ? extension.ToLowerInvariant() : "." + extension.ToLowerInvariant();
+
+        var cleaned = extension.Trim();
+        var qIdx = cleaned.IndexOfAny(['?', '#', '&', ':']);
+        if (qIdx >= 0)
+            cleaned = cleaned[..qIdx];
+
+        cleaned = cleaned.TrimStart('.');
+        var sb = new StringBuilder(8);
+        foreach (var ch in cleaned)
+        {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+                if (sb.Length >= 8) break;
+            }
+        }
+
+        if (sb.Length == 0)
+            return ".jpg";
+
+        var normalized = "." + sb;
+        return normalized == ".jpeg" ? ".jpg" : normalized;
     }
 
     public static string FormatBytes(long bytes)

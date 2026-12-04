@@ -228,8 +228,22 @@ public sealed class MediaDownloaderService : IDisposable
 
         var dir = Path.GetDirectoryName(destPath);
         if (!string.IsNullOrWhiteSpace(dir))
-            Directory.CreateDirectory(dir);
+        {
+            try
+            {
+                Directory.CreateDirectory(dir);
+            }
+            catch (Exception ex) when (IsInvalidFileNameError(ex))
+            {
+                destPath = FileNameHelper.BuildAsciiFallbackDestinationPath(destPath, item, settings);
+                dir = Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrWhiteSpace(dir))
+                    Directory.CreateDirectory(dir);
+                log?.Invoke($"Used ASCII-safe folder fallback for {item.PostId} ({ex.Message})");
+            }
+        }
 
+        var usedAsciiFallback = false;
         const int maxAttempts = 3;
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
@@ -259,6 +273,16 @@ public sealed class MediaDownloaderService : IDisposable
                 progress?.Report(new DownloadItemProgress(
                     item.UniqueKey, DownloadStatus.Cancelled, 0, 0, null, "Cancelled"));
                 throw;
+            }
+            catch (Exception ex) when (!usedAsciiFallback && IsInvalidFileNameError(ex))
+            {
+                usedAsciiFallback = true;
+                destPath = FileNameHelper.BuildAsciiFallbackDestinationPath(destPath, item, settings);
+                var fallbackDir = Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrWhiteSpace(fallbackDir))
+                    Directory.CreateDirectory(fallbackDir);
+                log?.Invoke($"Retrying {item.PostId} with ASCII-safe filename '{Path.GetFileName(destPath)}' (filesystem rejected Unicode name: {ex.Message})");
+                attempt = 0; // Give the ASCII fallback full normal retry attempts
             }
             catch (Exception ex) when (attempt < maxAttempts && IsTransient(ex))
             {
@@ -868,6 +892,32 @@ public sealed class MediaDownloaderService : IDisposable
             ? "windows:RedditMediaDownloader:v2.0.0 (by /u/dotnet_desktop_app)"
             : userAgent.Trim();
         req.Headers.TryAddWithoutValidation("User-Agent", ua);
+    }
+
+    private static bool IsInvalidFileNameError(Exception ex)
+    {
+        if (ex is PathTooLongException or ArgumentException)
+            return true;
+
+        if (ex is IOException ioEx)
+        {
+            // Win32 HRESULTs for invalid/illegal filename characters or length on SMB/NAS/NTFS:
+            // 0x80070246 = ERROR_ILLEGAL_CHARACTER (582)
+            // 0x8007007B = ERROR_INVALID_NAME (123)
+            // 0x800700A1 = ERROR_BAD_PATHNAME (161)
+            // 0x800700CE = ERROR_FILENAME_EXCED_RANGE (206)
+            var code = ioEx.HResult & 0xFFFF;
+            if (code is 582 or 123 or 161 or 206)
+                return true;
+
+            if (ioEx.Message.Contains("illegal character", StringComparison.OrdinalIgnoreCase) ||
+                ioEx.Message.Contains("syntax is incorrect", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsTransient(Exception ex) =>
