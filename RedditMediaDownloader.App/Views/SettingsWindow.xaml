@@ -211,7 +211,64 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 4. SHA-256 & Perceptual dHash Deduplication -->
+                <!-- 4. Built-In Web UI & Remote Access -->
+                <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
+                    <StackPanel>
+                        <Grid>
+                            <TextBlock Text="Built-In Web UI &amp; Remote Access (Live Sync)" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                            <Button x:Name="OpenWebUiBtn" Content="Open Web UI" Style="{StaticResource ChipButtonStyle}" HorizontalAlignment="Right" Click="OpenWebUi_Click"/>
+                        </Grid>
+
+                        <TextBlock Text="Browse your NAS library, stream videos, manage Watchlists, and queue downloads from your phone, tablet, or LAN browser in real-time sync with this Desktop app."
+                                   Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,4,0,8"/>
+
+                        <CheckBox x:Name="WebUiEnabledCheckBox"
+                                  Content="Enable Built-In Web UI server while desktop app is running"
+                                  Margin="0,0,0,10"/>
+
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="110"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Listen Scope" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,0,0,3"/>
+                                <ComboBox x:Name="WebUiBindCombo">
+                                    <ComboBoxItem Content="LAN &amp; Localhost (0.0.0.0)" Tag="0.0.0.0"/>
+                                    <ComboBoxItem Content="This PC Only (127.0.0.1)" Tag="127.0.0.1"/>
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="HTTP Port" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,0,0,3"/>
+                                <TextBox x:Name="WebUiPortBox" HorizontalContentAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Web UI Username" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,0,0,3"/>
+                                <TextBox x:Name="WebUiUsernameBox"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="New Password (blank = keep existing)" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,0,0,3"/>
+                                <PasswordBox x:Name="WebUiPasswordBox"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <TextBlock x:Name="WebUiAuthHintLabel"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   FontSize="11"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 5. SHA-256 & Perceptual dHash Deduplication -->
                 <Border Style="{StaticResource CardBorderStyle}">
                     <StackPanel>
                         <TextBlock Text="Deduplication (SHA-256 + Visual dHash) &amp; History" FontWeight="SemiBold" FontSize="13.5"/>

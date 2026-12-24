@@ -1,26 +1,28 @@
 param(
-    [string]$Version = "3.3.0",
+    [string]$Version = "3.4.0",
     [string]$Runtime = "win-x64",
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$SkipCrossPlatformServers
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $proj = Join-Path $root "RedditMediaDownloader.App\RedditMediaDownloader.App.csproj"
+$serverProj = Join-Path $root "RedditMediaDownloader.Server\RedditMediaDownloader.Server.csproj"
 $publishDir = Join-Path $root "publish\$Runtime"
 $distDir = Join-Path $root "dist"
 
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
 if (-not $SkipTests) {
-    Write-Host "[1/4] Running Release tests..." -ForegroundColor Cyan
+    Write-Host "[1/5] Running Release tests..." -ForegroundColor Cyan
     dotnet test (Join-Path $root "RedditMediaDownloader.slnx") -c Release
     if ($LASTEXITCODE -ne 0) {
         throw "dotnet test failed with exit code $LASTEXITCODE"
     }
 }
 
-Write-Host "[2/4] Publishing self-contained single-file ($Runtime) v$Version..." -ForegroundColor Cyan
+Write-Host "[2/5] Publishing Desktop self-contained single-file ($Runtime) v$Version..." -ForegroundColor Cyan
 if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
 dotnet publish $proj -c Release -r $Runtime --self-contained true `
     -p:Version=$Version `
@@ -31,7 +33,7 @@ dotnet publish $proj -c Release -r $Runtime --self-contained true `
     -p:DebugSymbols=false `
     -o $publishDir
 if ($LASTEXITCODE -ne 0) {
-    throw "dotnet publish failed with exit code $LASTEXITCODE"
+    throw "dotnet publish (Desktop) failed with exit code $LASTEXITCODE"
 }
 
 $exePath = Join-Path $publishDir "RedditMediaDownloader.exe"
@@ -39,7 +41,7 @@ if (-not (Test-Path $exePath)) {
     throw "Expected published executable not found at $exePath"
 }
 
-Write-Host "[3/4] Packaging portable executable & archive..." -ForegroundColor Cyan
+Write-Host "[3/5] Packaging Desktop portable executable & archive..." -ForegroundColor Cyan
 $portableExe = Join-Path $distDir "RedditMediaDownloader-v$Version-$Runtime-Portable.exe"
 $portableZip = Join-Path $distDir "RedditMediaDownloader-v$Version-$Runtime-Portable.zip"
 Copy-Item $exePath $portableExe -Force
@@ -54,7 +56,7 @@ if (Test-Path $portableZip) { Remove-Item $portableZip -Force }
 Compress-Archive -Path "$stagingDir\*" -DestinationPath $portableZip -CompressionLevel Optimal
 Remove-Item $stagingDir -Recurse -Force
 
-Write-Host "[4/4] Compiling Windows Installer via Inno Setup 6..." -ForegroundColor Cyan
+Write-Host "[4/5] Compiling Windows Installer via Inno Setup 6..." -ForegroundColor Cyan
 $isccCandidates = @(
     (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source),
     "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
@@ -73,9 +75,52 @@ if ($LASTEXITCODE -ne 0) {
     throw "Inno Setup failed with exit code $LASTEXITCODE"
 }
 
-# Generate SHA256SUMS.txt
 $setupExe = Join-Path $distDir "RedditMediaDownloader-v$Version-$Runtime-Setup.exe"
-$assets = @($setupExe, $portableExe, $portableZip) | Where-Object { Test-Path $_ }
+$releaseAssets = [System.Collections.Generic.List[string]]@($setupExe, $portableExe, $portableZip)
+
+if (-not $SkipCrossPlatformServers) {
+    Write-Host "[5/5] Publishing Cross-Platform Headless Server binaries (Windows / Linux / macOS)..." -ForegroundColor Cyan
+    $serverRids = @("win-x64", "linux-x64", "linux-arm64", "osx-arm64", "osx-x64")
+
+    foreach ($rid in $serverRids) {
+        Write-Host "  -> Publishing RedditMediaDownloader.Server ($rid)..." -ForegroundColor Yellow
+        $srvPub = Join-Path $root "publish\server-$rid"
+        if (Test-Path $srvPub) { Remove-Item $srvPub -Recurse -Force }
+
+        dotnet publish $serverProj -c Release -r $rid --self-contained true `
+            -p:Version=$Version `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o $srvPub
+        if ($LASTEXITCODE -ne 0) {
+            throw "dotnet publish (Server $rid) failed with exit code $LASTEXITCODE"
+        }
+
+        Copy-Item (Join-Path $root "README.md") (Join-Path $srvPub "README.md")
+        Copy-Item (Join-Path $root "LICENSE") (Join-Path $srvPub "LICENSE")
+
+        if ($rid.StartsWith("win-")) {
+            $outArc = Join-Path $distDir "RedditMediaDownloader-Server-v$Version-$rid.zip"
+            if (Test-Path $outArc) { Remove-Item $outArc -Force }
+            Compress-Archive -Path "$srvPub\*" -DestinationPath $outArc -CompressionLevel Optimal
+            $releaseAssets.Add($outArc)
+        } else {
+            $outArc = Join-Path $distDir "RedditMediaDownloader-Server-v$Version-$rid.tar.gz"
+            if (Test-Path $outArc) { Remove-Item $outArc -Force }
+            tar -czf $outArc -C $srvPub .
+            if ($LASTEXITCODE -ne 0) {
+                throw "tar failed for $rid"
+            }
+            $releaseAssets.Add($outArc)
+        }
+    }
+}
+
+# Generate SHA256SUMS.txt for this version's assets
+$assets = $releaseAssets | Where-Object { Test-Path $_ }
 $checksumFile = Join-Path $distDir "SHA256SUMS.txt"
 $lines = foreach ($file in $assets) {
     $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -84,4 +129,4 @@ $lines = foreach ($file in $assets) {
 Set-Content -Path $checksumFile -Value $lines -Encoding ASCII
 
 Write-Host "`nRelease artifacts ready in $distDir :" -ForegroundColor Green
-Get-ChildItem $distDir | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length / 1MB, 2)}} | Format-Table -AutoSize
+Get-ChildItem $distDir -Filter "*v$Version*" | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length / 1MB, 2)}} | Format-Table -AutoSize

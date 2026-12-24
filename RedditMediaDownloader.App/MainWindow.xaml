@@ -105,6 +105,24 @@
 
             <!-- Status Pills + Quick Actions -->
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Style="{StaticResource SecondaryButtonStyle}" Padding="9,5" Margin="0,0,6,0" Click="WebUiBadge_Click" ToolTip="{Binding WebUiTooltip}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="7" Height="7" Margin="0,0,5,0">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="{StaticResource TextMutedBrush}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsWebUiRunning}" Value="True">
+                                            <Setter Property="Fill" Value="{StaticResource SuccessBrush}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <TextBlock Text="{Binding WebUiBadgeText}" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}"/>
+                    </StackPanel>
+                </Button>
+
                 <Button Style="{StaticResource SecondaryButtonStyle}" Padding="9,5" Margin="0,0,6,0" Click="OpenSettings_Click" ToolTip="{Binding FfmpegTooltip}">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Ellipse Width="7" Height="7" Margin="0,0,5,0">

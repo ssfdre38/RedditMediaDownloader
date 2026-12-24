@@ -51,6 +51,14 @@ public partial class SettingsWindow : Window
         MinimizeToTrayCheckBox.IsChecked = _workingCopy.MinimizeToTray;
         NotifyOnCompletionCheckBox.IsChecked = _workingCopy.NotifyOnCompletion;
 
+        WebUiEnabledCheckBox.IsChecked = _workingCopy.WebUiEnabled;
+        WebUiPortBox.Text = _workingCopy.WebUiPort.ToString();
+        WebUiUsernameBox.Text = _workingCopy.WebUiUsername;
+        WebUiBindCombo.SelectedIndex = string.Equals(_workingCopy.WebUiBindAddress, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        WebUiAuthHintLabel.Text = _workingCopy.HasWebUiCredentials
+            ? $"Login configured for '{_workingCopy.WebUiUsername}'. Enter a new password above only if you want to change it."
+            : "No login set yet — enter a username & password here, or create them on first visit in your browser.";
+
         ContentHashDedupCheckBox.IsChecked = _workingCopy.EnableContentHashDeduplication;
         PerceptualDedupCheckBox.IsChecked = _workingCopy.EnablePerceptualDeduplication;
         UpgradeLowerResCheckBox.IsChecked = _workingCopy.UpgradeLowerResVisualDuplicates;
@@ -300,6 +308,16 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private void OpenWebUi_Click(object sender, RoutedEventArgs e)
+    {
+        var port = int.TryParse(WebUiPortBox.Text.Trim(), out var p) && p is >= 1 and <= 65535 ? p : _workingCopy.WebUiPort;
+        try
+        {
+            Process.Start(new ProcessStartInfo($"http://localhost:{port}") { UseShellExecute = true });
+        }
+        catch { }
+    }
+
     private void Save_Click(object sender, RoutedEventArgs e)
     {
         _workingCopy.OAuthClientId = ClientIdBox.Text.Trim();
@@ -337,6 +355,32 @@ public partial class SettingsWindow : Window
         _workingCopy.OpenImagesAndGifsInWindowsPhotos = OpenInWindowsPhotosCheckBox.IsChecked == true;
         _workingCopy.MinimizeToTray = MinimizeToTrayCheckBox.IsChecked == true;
         _workingCopy.NotifyOnCompletion = NotifyOnCompletionCheckBox.IsChecked == true;
+
+        _workingCopy.WebUiEnabled = WebUiEnabledCheckBox.IsChecked == true;
+        if (WebUiBindCombo.SelectedItem is ComboBoxItem { Tag: string bindTag })
+            _workingCopy.WebUiBindAddress = bindTag;
+        if (int.TryParse(WebUiPortBox.Text.Trim(), out var webPort) && webPort is >= 1 and <= 65535)
+            _workingCopy.WebUiPort = webPort;
+
+        var newWebUser = WebUiUsernameBox.Text.Trim();
+        var newWebPass = WebUiPasswordBox.Password;
+        if (!string.IsNullOrWhiteSpace(newWebUser))
+            _workingCopy.WebUiUsername = newWebUser;
+        if (!string.IsNullOrEmpty(newWebPass))
+        {
+            if (newWebPass.Length < 4)
+            {
+                MessageBox.Show(this, "Web UI password must be at least 4 characters.", "Invalid Password", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(_workingCopy.WebUiUsername))
+            {
+                MessageBox.Show(this, "Enter a Web UI username alongside the password.", "Missing Username", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            _workingCopy.WebUiPasswordHash = WebAuthHelper.HashPassword(newWebPass);
+            _workingCopy.WebUiSessionSecret = WebAuthHelper.GenerateSessionSecret();
+        }
         _workingCopy.EnableContentHashDeduplication = ContentHashDedupCheckBox.IsChecked == true;
         _workingCopy.EnablePerceptualDeduplication = PerceptualDedupCheckBox.IsChecked == true;
         _workingCopy.UpgradeLowerResVisualDuplicates = UpgradeLowerResCheckBox.IsChecked == true;

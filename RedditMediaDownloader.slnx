@@ -1,5 +1,7 @@
 <Solution>
   <Project Path="RedditMediaDownloader.App/RedditMediaDownloader.App.csproj" />
   <Project Path="RedditMediaDownloader.Core/RedditMediaDownloader.Core.csproj" />
+  <Project Path="RedditMediaDownloader.Server/RedditMediaDownloader.Server.csproj" />
   <Project Path="RedditMediaDownloader.Tests/RedditMediaDownloader.Tests.csproj" />
+  <Project Path="RedditMediaDownloader.Web/RedditMediaDownloader.Web.csproj" />
 </Solution>

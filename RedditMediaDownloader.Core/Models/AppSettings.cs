@@ -2,9 +2,20 @@ namespace RedditMediaDownloader.Core.Models;
 
 public sealed class AppSettings
 {
-    public string OutputDirectory { get; set; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
-        "RedditMediaDownloader");
+    public string OutputDirectory { get; set; } = GetDefaultOutputDirectory();
+
+    public static string GetDefaultOutputDirectory()
+    {
+        var pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        if (!string.IsNullOrWhiteSpace(pictures))
+            return Path.Combine(pictures, "RedditMediaDownloader");
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(home))
+            return Path.Combine(home, "RedditMediaDownloader");
+
+        return Path.Combine(AppContext.BaseDirectory, "downloads");
+    }
 
     public FolderOrganization FolderOrganization { get; set; } = FolderOrganization.SmartBySource;
 
@@ -65,6 +76,18 @@ public sealed class AppSettings
     public bool OpenMediaInBuiltInViewer { get; set; } = true;
 
     public bool OpenImagesAndGifsInWindowsPhotos { get; set; } = true;
+
+    // Embedded / Headless Web UI & Authentication
+    public bool WebUiEnabled { get; set; } = false;
+    public string WebUiBindAddress { get; set; } = "0.0.0.0";
+    public int WebUiPort { get; set; } = 8742;
+    public string WebUiUsername { get; set; } = string.Empty;
+    public string WebUiPasswordHash { get; set; } = string.Empty;
+    public string WebUiSessionSecret { get; set; } = string.Empty;
+
+    public bool HasWebUiCredentials =>
+        !string.IsNullOrWhiteSpace(WebUiUsername) &&
+        !string.IsNullOrWhiteSpace(WebUiPasswordHash);
 
     public bool MinimizeToTray { get; set; } = false;
 
@@ -157,6 +180,12 @@ public sealed class AppSettings
         ViewerShowFilmstripForAll = ViewerShowFilmstripForAll,
         OpenMediaInBuiltInViewer = OpenMediaInBuiltInViewer,
         OpenImagesAndGifsInWindowsPhotos = OpenImagesAndGifsInWindowsPhotos,
+        WebUiEnabled = WebUiEnabled,
+        WebUiBindAddress = WebUiBindAddress,
+        WebUiPort = WebUiPort,
+        WebUiUsername = WebUiUsername,
+        WebUiPasswordHash = WebUiPasswordHash,
+        WebUiSessionSecret = WebUiSessionSecret,
         MinimizeToTray = MinimizeToTray,
         NotifyOnCompletion = NotifyOnCompletion,
         EnableExternalHostResolvers = EnableExternalHostResolvers,

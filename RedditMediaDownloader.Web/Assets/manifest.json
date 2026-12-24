@@ -1,0 +1,16 @@
+{
+  "name": "Reddit Media Downloader",
+  "short_name": "RMD Hub",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0D1017",
+  "theme_color": "#FF5722",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

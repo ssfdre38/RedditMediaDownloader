@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0D1017" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Reddit Media Downloader — Web UI</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <!-- Auth / First-Run Setup Overlay -->
+  <div id="authScreen" class="auth-screen hidden">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="/icon.svg" alt="Logo" class="brand-icon" />
+        <div>
+          <h1>Reddit Media Downloader</h1>
+          <p id="authSubtitle" class="muted">Sign in to access your media library &amp; downloader</p>
+        </div>
+      </div>
+
+      <form id="authForm" autocomplete="on">
+        <label class="field">
+          <span>Username</span>
+          <input id="authUsername" type="text" autocomplete="username" required minlength="2" placeholder="admin" />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input id="authPassword" type="password" autocomplete="current-password" required minlength="4" placeholder="••••••••" />
+        </label>
+        <label id="authConfirmWrap" class="field hidden">
+          <span>Confirm Password</span>
+          <input id="authPasswordConfirm" type="password" autocomplete="new-password" placeholder="••••••••" />
+        </label>
+        <div id="authError" class="error-box hidden"></div>
+        <button id="authSubmitBtn" type="submit" class="btn btn-primary btn-full">Sign In</button>
+      </form>
+      <p id="authMeta" class="auth-meta muted"></p>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="appShell" class="app-shell hidden">
+    <!-- Desktop Sidebar / Mobile Bottom Nav -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <img src="/icon.svg" alt="Logo" class="brand-icon-sm" />
+        <div class="brand-text">
+          <div class="brand-title">RMD Web</div>
+          <div id="hostModeBadge" class="brand-sub">Syncing...</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="navList">
+        <button class="nav-btn active" data-tab="library">
+          <span class="nav-ico">🖼️</span>
+          <span>Library</span>
+          <span id="navLibBadge" class="nav-pill">0</span>
+        </button>
+        <button class="nav-btn" data-tab="download">
+          <span class="nav-ico">⬇️</span>
+          <span>Download</span>
+        </button>
+        <button class="nav-btn" data-tab="queue">
+          <span class="nav-ico">📋</span>
+          <span>Queue</span>
+          <span id="navQueueBadge" class="nav-pill">0</span>
+        </button>
+        <button class="nav-btn" data-tab="watchlist">
+          <span class="nav-ico">👁️</span>
+          <span>Watchlist</span>
+          <span id="navWatchBadge" class="nav-pill">0</span>
+        </button>
+        <button class="nav-btn" data-tab="settings">
+          <span class="nav-ico">⚙️</span>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sync-status" id="sseStatus">
+          <span class="dot dot-warn" id="sseDot"></span>
+          <span id="sseText">Connecting...</span>
+        </div>
+        <button id="logoutBtn" class="btn btn-secondary btn-sm btn-full">Sign Out</button>
+      </div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="main-col">
+      <!-- Live Global Status Banner -->
+      <header class="topbar">
+        <div class="topbar-status">
+          <div class="status-line">
+            <span id="busyDot" class="dot"></span>
+            <span id="globalStatusText" class="status-msg">Ready</span>
+          </div>
+          <div id="globalTelemetry" class="telemetry-text muted"></div>
+        </div>
+        <div class="topbar-actions">
+          <span id="ffmpegBadge" class="chip">FFmpeg</span>
+          <span id="authUserBadge" class="chip"></span>
+          <button id="topPauseBtn" class="btn btn-secondary btn-sm hidden">Pause</button>
+          <button id="topCancelBtn" class="btn btn-danger btn-sm hidden">Stop</button>
+        </div>
+        <div id="globalProgressWrap" class="progress-track hidden">
+          <div id="globalProgressFill" class="progress-fill"></div>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- TAB 1: LIBRARY -->
+        <section id="tab-library" class="tab-panel active">
+          <div class="toolbar card">
+            <input id="libSearch" type="search" class="search-input" placeholder="Search titles, subreddits, authors, filenames..." />
+            <select id="libSubSelect"><option value="all">All Subreddits</option></select>
+            <select id="libKindSelect">
+              <option value="all">All Types</option>
+              <option value="images">Images</option>
+              <option value="galleries">Galleries</option>
+              <option value="videos">Videos &amp; GIFs</option>
+            </select>
+            <select id="libSortSelect">
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+              <option value="largest">Largest Files</option>
+              <option value="title">Title A–Z</option>
+            </select>
+            <button id="libRefreshBtn" class="btn btn-secondary btn-sm">Refresh</button>
+          </div>
+
+          <div class="lib-summary muted" id="libSummary">Loading library...</div>
+          <div id="libGrid" class="media-grid"></div>
+          <div id="libLoadMoreWrap" class="center-wrap hidden">
+            <button id="libLoadMoreBtn" class="btn btn-secondary">Load More</button>
+          </div>
+        </section>
+
+        <!-- TAB 2: DOWNLOAD / GRAB -->
+        <section id="tab-download" class="tab-panel">
+          <div class="card">
+            <div class="segmented" id="dlSourceTabs">
+              <button class="seg-btn active" data-src="urls">Paste URLs</button>
+              <button class="seg-btn" data-src="subreddit">Subreddit</button>
+              <button class="seg-btn" data-src="user">Reddit User</button>
+            </div>
+
+            <!-- URLs -->
+            <div id="src-urls" class="src-panel active">
+              <label class="field">
+                <span>Reddit Post, Gallery, Subreddit, User, Imgur, RedGifs, Streamable or Direct Media URLs (one per line)</span>
+                <textarea id="dlUrlsInput" rows="5" placeholder="https://www.reddit.com/r/EarthPorn/comments/..."></textarea>
+              </label>
+              <div class="row-inline">
+                <label class="field-inline">
+                  <span>Listing Limit</span>
+                  <input id="dlUrlsLimit" type="number" min="1" max="100000" value="50" style="width:90px" />
+                </label>
+                <label class="check"><input id="dlUrlsUnlimited" type="checkbox" /> <span>Unlimited</span></label>
+              </div>
+            </div>
+
+            <!-- Subreddit -->
+            <div id="src-subreddit" class="src-panel">
+              <div class="grid-2">
+                <label class="field">
+                  <span>Subreddit</span>
+                  <input id="dlSubInput" type="text" placeholder="r/EarthPorn or wallpapers" />
+                </label>
+                <label class="field">
+                  <span>Search Query (optional)</span>
+                  <input id="dlSubSearch" type="text" placeholder="sunset or flair:Wallpaper" />
+                </label>
+              </div>
+              <div class="grid-3">
+                <label class="field">
+                  <span>Sort</span>
+                  <select id="dlSubSort">
+                    <option value="Hot">Hot</option>
+                    <option value="New">New</option>
+                    <option value="Top">Top</option>
+                    <option value="Rising">Rising</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Timeframe (Top / Search)</span>
+                  <select id="dlSubTimeframe">
+                    <option value="All">All</option>
+                    <option value="Year">Year</option>
+                    <option value="Month">Month</option>
+                    <option value="Week">Week</option>
+                    <option value="Day">Day</option>
+                    <option value="Hour">Hour</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Post Limit</span>
+                  <input id="dlSubLimit" type="number" min="1" max="100000" value="50" />
+                </label>
+              </div>
+              <div class="row-inline">
+                <label class="check"><input id="dlSubUnlimited" type="checkbox" /> <span>Unlimited (entire subreddit)</span></label>
+                <label class="check"><input id="dlSubDeepSweep" type="checkbox" checked /> <span>Deep Sweep (all sorts/timeframes)</span></label>
+              </div>
+            </div>
+
+            <!-- User -->
+            <div id="src-user" class="src-panel">
+              <div class="grid-3">
+                <label class="field">
+                  <span>Reddit Username</span>
+                  <input id="dlUserInput" type="text" placeholder="u/username" />
+                </label>
+                <label class="field">
+                  <span>Sort</span>
+                  <select id="dlUserSort">
+                    <option value="New">New</option>
+                    <option value="Hot">Hot</option>
+                    <option value="Top">Top</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Post Limit</span>
+                  <input id="dlUserLimit" type="number" min="1" max="100000" value="50" />
+                </label>
+              </div>
+              <div class="row-inline">
+                <label class="check"><input id="dlUserUnlimited" type="checkbox" /> <span>Unlimited</span></label>
+                <label class="check"><input id="dlUserDeepSweep" type="checkbox" checked /> <span>Deep Sweep</span></label>
+              </div>
+            </div>
+
+            <div class="action-bar">
+              <button id="dlFetchDownloadBtn" class="btn btn-primary">Fetch &amp; Download</button>
+              <button id="dlScanOnlyBtn" class="btn btn-secondary">Scan to Queue</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: QUEUE -->
+        <section id="tab-queue" class="tab-panel">
+          <div class="card toolbar">
+            <button id="qDownloadSelectedBtn" class="btn btn-primary btn-sm">Download Selected</button>
+            <button id="qPauseBtn" class="btn btn-secondary btn-sm">Pause</button>
+            <button id="qCancelBtn" class="btn btn-danger btn-sm">Cancel</button>
+            <button id="qRetryBtn" class="btn btn-secondary btn-sm">Retry Failed</button>
+            <button id="qClearDoneBtn" class="btn btn-secondary btn-sm">Clear Done</button>
+            <button id="qClearAllBtn" class="btn btn-danger btn-sm">Clear Queue</button>
+            <span id="qStatsText" class="muted" style="margin-left:auto;font-size:12px;"></span>
+          </div>
+          <div id="queueList" class="queue-list"></div>
+        </section>
+
+        <!-- TAB 4: WATCHLIST -->
+        <section id="tab-watchlist" class="tab-panel">
+          <div class="card">
+            <div class="card-head">
+              <h3>Add to Watchlist</h3>
+              <button id="wlSyncAllBtn" class="btn btn-primary btn-sm">Sync All Enabled</button>
+            </div>
+            <div class="wl-add-row">
+              <select id="wlNewMode">
+                <option value="Subreddit">Subreddit</option>
+                <option value="User">User</option>
+              </select>
+              <input id="wlNewTarget" type="text" placeholder="e.g. EarthPorn or username" />
+              <select id="wlNewSort">
+                <option value="New">New</option>
+                <option value="Hot">Hot</option>
+                <option value="Top">Top</option>
+                <option value="Rising">Rising</option>
+              </select>
+              <input id="wlNewLimit" type="number" min="0" max="100000" value="100" title="0 = Unlimited" style="width:92px" />
+              <button id="wlAddBtn" class="btn btn-primary btn-sm">Add</button>
+            </div>
+          </div>
+          <div id="watchlistRows" class="wl-list"></div>
+        </section>
+
+        <!-- TAB 5: SETTINGS & LOGS -->
+        <section id="tab-settings" class="tab-panel">
+          <div class="card">
+            <div class="card-head">
+              <h3>Storage &amp; Download Settings</h3>
+              <button id="saveSettingsBtn" class="btn btn-primary btn-sm">Save Settings</button>
+            </div>
+
+            <label class="field">
+              <span>Output Directory (Native OS Path)</span>
+              <div class="path-row">
+                <input id="setOutputDir" type="text" />
+                <button id="browseDirBtn" class="btn btn-secondary btn-sm" type="button">Browse Folders</button>
+              </div>
+            </label>
+
+            <div class="grid-3">
+              <label class="field">
+                <span>Folder Organization</span>
+                <select id="setFolderOrg">
+                  <option value="SmartBySource">SmartBySource</option>
+                  <option value="BySubreddit">BySubreddit</option>
+                  <option value="ByAuthor">ByAuthor</option>
+                  <option value="Flat">Flat</option>
+                  <option value="CustomTemplate">CustomTemplate</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Max Concurrency (1–8)</span>
+                <input id="setConcurrency" type="number" min="1" max="8" value="4" />
+              </label>
+              <label class="field">
+                <span>Bandwidth Cap (KB/s, 0=Max)</span>
+                <input id="setBandwidth" type="number" min="0" max="1000000" value="0" />
+              </label>
+            </div>
+
+            <div class="grid-3">
+              <label class="field">
+                <span>WebP Auto-Convert</span>
+                <select id="setWebpMode">
+                  <option value="KeepOriginal">KeepOriginal</option>
+                  <option value="ConvertToJpg">ConvertToJpg</option>
+                  <option value="ConvertToPng">ConvertToPng</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Watchlist Auto-Sync (Hours, 0=Off)</span>
+                <input id="setAutoSyncHours" type="number" min="0" max="168" value="0" />
+              </label>
+              <label class="field">
+                <span>NSFW Filter</span>
+                <select id="setNsfwFilter">
+                  <option value="All">All</option>
+                  <option value="SfwOnly">SfwOnly</option>
+                  <option value="NsfwOnly">NsfwOnly</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="checks-grid">
+              <label class="check"><input id="setGalleryFolder" type="checkbox" /> <span>Put galleries in own subfolder</span></label>
+              <label class="check"><input id="setGroupUsers" type="checkbox" /> <span>Group user posts in u_&lt;user&gt; folder</span></label>
+              <label class="check"><input id="setSkipExisting" type="checkbox" /> <span>Skip existing files</span></label>
+              <label class="check"><input id="setShaDedup" type="checkbox" /> <span>SHA-256 deduplication</span></label>
+              <label class="check"><input id="setDhashDedup" type="checkbox" /> <span>Perceptual dHash dedup</span></label>
+              <label class="check"><input id="setHdUpgrade" type="checkbox" /> <span>Upgrade lower-res duplicates to HD</span></label>
+              <label class="check"><input id="setEmbedMp4" type="checkbox" /> <span>Embed Reddit metadata into MP4</span></label>
+              <label class="check"><input id="setExternalResolvers" type="checkbox" /> <span>External host resolvers (Imgur/RedGifs)</span></label>
+            </div>
+
+            <div class="action-bar">
+              <button id="cleanEmptyBtn" class="btn btn-secondary btn-sm">Clean Empty Folders</button>
+              <button id="pruneHistoryBtn" class="btn btn-secondary btn-sm">Prune Missing History</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Web UI Account Security</h3>
+            <div class="grid-3">
+              <label class="field">
+                <span>New Username (optional)</span>
+                <input id="secNewUser" type="text" placeholder="Leave blank to keep" />
+              </label>
+              <label class="field">
+                <span>Current Password</span>
+                <input id="secCurPass" type="password" />
+              </label>
+              <label class="field">
+                <span>New Password</span>
+                <input id="secNewPass" type="password" />
+              </label>
+            </div>
+            <button id="changePassBtn" class="btn btn-secondary btn-sm">Update Credentials</button>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Live Activity Log</h3>
+              <button id="refreshLogsBtn" class="btn btn-secondary btn-sm">Refresh</button>
+            </div>
+            <pre id="logsBox" class="logs-box"></pre>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Full-Screen Mobile & Desktop Media Lightbox -->
+  <div id="lightbox" class="lightbox hidden">
+    <div class="lb-header">
+      <div class="lb-meta">
+        <div id="lbTitle" class="lb-title"></div>
+        <div id="lbSub" class="lb-sub muted"></div>
+      </div>
+      <div class="lb-actions">
+        <span id="lbCounter" class="chip">1 / 1</span>
+        <button id="lbZoomToggleBtn" class="btn btn-secondary btn-sm" title="Toggle Fit / 1:1 (1)">Fit</button>
+        <button id="lbRotateBtn" class="btn btn-secondary btn-sm" title="Rotate 90° (])">⟳</button>
+        <button id="lbInfoBtn" class="btn btn-secondary btn-sm" title="Media Info (I)">Info</button>
+        <a id="lbDownloadBtn" class="btn btn-secondary btn-sm" download>Save</a>
+        <a id="lbPostBtn" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">Post</a>
+        <button id="lbDeleteBtn" class="btn btn-danger btn-sm" title="Delete (Del)">Delete</button>
+        <button id="lbCloseBtn" class="btn btn-secondary btn-sm" title="Close (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div id="lbStage" class="lb-stage">
+      <img id="lbImg" class="lb-img hidden" alt="" />
+      <video id="lbVideo" class="lb-video hidden" controls playsinline loop></video>
+      <div id="lbInfoCard" class="lb-info-card hidden"></div>
+      <button id="lbPrevBtn" class="lb-nav lb-prev" aria-label="Previous">❮</button>
+      <button id="lbNextBtn" class="lb-nav lb-next" aria-label="Next">❯</button>
+    </div>
+  </div>
+
+  <!-- Native OS Folder Browser Modal -->
+  <div id="folderModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="card-head">
+        <h3>Browse Server Folders</h3>
+        <button id="folderModalClose" class="btn btn-secondary btn-sm">✕</button>
+      </div>
+      <div class="folder-nav">
+        <button id="folderUpBtn" class="btn btn-secondary btn-sm">↑ Up</button>
+        <input id="folderCurrentPath" type="text" readonly />
+        <button id="folderSelectBtn" class="btn btn-primary btn-sm">Use This Folder</button>
+      </div>
+      <div id="folderList" class="folder-list"></div>
+    </div>
+  </div>
+
+  <!-- Floating Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

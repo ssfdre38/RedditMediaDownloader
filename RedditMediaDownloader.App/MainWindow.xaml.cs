@@ -84,6 +84,14 @@ public partial class MainWindow : Window
         });
     }
 
+    private void WebUiBadge_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.IsWebUiRunning)
+            _viewModel.OpenWebUiInBrowser();
+        else
+            OpenSettings_Click(sender, e);
+    }
+
     private void OpenSettings_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new SettingsWindow(_viewModel.Settings, _viewModel.RedditClient, _viewModel.HistoryStore)

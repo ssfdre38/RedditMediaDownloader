@@ -10,6 +10,7 @@ using Microsoft.Win32;
 using RedditMediaDownloader.App.Infrastructure;
 using RedditMediaDownloader.Core.Models;
 using RedditMediaDownloader.Core.Services;
+using RedditMediaDownloader.Web;
 
 namespace RedditMediaDownloader.App.ViewModels;
 
@@ -133,8 +134,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private bool _isLogExpanded;
 
+    private DesktopWebBridge? _webBridge;
+    private WebUiHost? _webHost;
+    private bool _isWebUiRunning;
+    private string _webUiBadgeText = "Web: Off";
+    private string _webUiTooltip = "Built-in Web UI is off — enable in Settings to access from phone/tablet/LAN";
+    private string? _webUiPrimaryUrl;
+
     public event Action<string, string>? NotificationRequested;
     public event Action<bool>? ClipboardWatcherToggled;
+    public event Action<WebBridgeEvent>? WebEventEmitted;
 
     public MainViewModel()
     {
@@ -237,11 +246,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         RestorePendingQueueIfEnabled();
         LibrarySummaryText = $"{_historyStore.Count:N0} saved in index — open Downloaded Library to browse";
 
-        AppendLog("Reddit Media Downloader v3.3.0 initialized.");
+        AppendLog("Reddit Media Downloader v3.4.0 initialized.");
         _ = Task.Run(() => MediaDownloaderService.SweepStaleStagingFiles());
         _ = RefreshFfmpegStatusAsync();
         if (IsSignedInUser)
             _ = RefreshPersonalListsAsync();
+        _ = SyncWebServerStateAsync();
     }
 
     public RangeObservableCollection<MediaItemViewModel> Queue { get; } = [];
@@ -596,6 +606,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public string FfmpegBadgeText { get => _ffmpegBadgeText; private set => SetProperty(ref _ffmpegBadgeText, value); }
     public string FfmpegTooltip { get => _ffmpegTooltip; private set => SetProperty(ref _ffmpegTooltip, value); }
 
+    public bool IsWebUiRunning { get => _isWebUiRunning; private set => SetProperty(ref _isWebUiRunning, value); }
+    public string WebUiBadgeText { get => _webUiBadgeText; private set => SetProperty(ref _webUiBadgeText, value); }
+    public string WebUiTooltip { get => _webUiTooltip; private set => SetProperty(ref _webUiTooltip, value); }
+    public string? WebUiPrimaryUrl { get => _webUiPrimaryUrl; private set => SetProperty(ref _webUiPrimaryUrl, value); }
+
     public bool IsOAuthConfigured => _settings.HasOAuthCredentials;
     public bool IsSignedInUser => _settings.IsSignedInUser;
 
@@ -798,9 +813,181 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public void EmitWebEvent(string type, object? payload = null)
+    {
+        try { WebEventEmitted?.Invoke(new WebBridgeEvent(type, payload)); } catch { }
+    }
+
+    public async Task SyncWebServerStateAsync()
+    {
+        if (!_settings.WebUiEnabled)
+        {
+            if (_webHost is not null)
+            {
+                await _webHost.DisposeAsync();
+                _webHost = null;
+                _webBridge?.Dispose();
+                _webBridge = null;
+                AppendLog("Built-in Web UI stopped.");
+            }
+            IsWebUiRunning = false;
+            WebUiBadgeText = "Web: Off";
+            WebUiPrimaryUrl = null;
+            WebUiTooltip = "Built-in Web UI is off — click to configure in Settings.";
+            return;
+        }
+
+        // Restart if not running or bind/port changed
+        if (_webHost is { IsRunning: true } &&
+            string.Equals(_webHost.BindAddress, _settings.WebUiBindAddress, StringComparison.OrdinalIgnoreCase) &&
+            _webHost.ActualPort == _settings.WebUiPort)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_webHost is not null)
+            {
+                await _webHost.DisposeAsync();
+                _webHost = null;
+                _webBridge?.Dispose();
+                _webBridge = null;
+            }
+
+            _webBridge = new DesktopWebBridge(this);
+            _webHost = new WebUiHost(_webBridge);
+            await _webHost.StartAsync(_settings.WebUiBindAddress, _settings.WebUiPort, quietLogging: true);
+
+            var urls = _webHost.GetAccessibleUrls();
+            IsWebUiRunning = true;
+            WebUiBadgeText = $"Web: :{_webHost.ActualPort}";
+            WebUiPrimaryUrl = urls.FirstOrDefault();
+            WebUiTooltip = "Built-in Web UI running (click to open):\n" + string.Join("\n", urls);
+            AppendLog($"Built-in Web UI listening on {string.Join(" , ", urls)}");
+        }
+        catch (Exception ex)
+        {
+            IsWebUiRunning = false;
+            WebUiBadgeText = "Web: Error";
+            WebUiPrimaryUrl = null;
+            WebUiTooltip = $"Could not start Web UI: {ex.Message}";
+            AppendLog($"Built-in Web UI failed to start: {ex.Message}");
+        }
+    }
+
+    public void OpenWebUiInBrowser()
+    {
+        if (string.IsNullOrWhiteSpace(WebUiPrimaryUrl))
+            return;
+        try { Process.Start(new ProcessStartInfo(WebUiPrimaryUrl) { UseShellExecute = true }); } catch { }
+    }
+
+    public WebActionResult WebSubmitUrls(string urlsText, int limit, bool unlimited, bool downloadImmediately)
+    {
+        if (IsBusy) return new WebActionResult(false, "Another download or scan operation is already running.");
+        if (string.IsNullOrWhiteSpace(urlsText)) return new WebActionResult(false, "Please enter at least one URL.");
+        ActiveSourceMode = SourceMode.PastedUrls;
+        UrlsText = urlsText;
+        BatchListingLimit = Math.Clamp(limit, 1, 100000);
+        IsBatchListingUnlimited = unlimited;
+        _ = RunWorkflowAsync(downloadAfterScan: downloadImmediately);
+        return new WebActionResult(true, downloadImmediately ? "Started URL fetch & download." : "Started URL scan.");
+    }
+
+    public WebActionResult WebSubmitSubreddit(
+        string subreddit, string? searchQuery, RedditSort sort, RedditTimeframe timeframe,
+        int limit, bool unlimited, bool deepSweep, bool downloadImmediately)
+    {
+        if (IsBusy) return new WebActionResult(false, "Another download or scan operation is already running.");
+        if (string.IsNullOrWhiteSpace(subreddit)) return new WebActionResult(false, "Please enter a subreddit name.");
+        ActiveSourceMode = SourceMode.Subreddit;
+        SubredditInput = subreddit;
+        SubredditSearchQuery = searchQuery ?? string.Empty;
+        SubredditSort = sort;
+        SubredditTimeframe = timeframe;
+        SubredditLimit = Math.Clamp(limit, 1, 100000);
+        IsSubredditUnlimited = unlimited;
+        SubredditDeepSweep = deepSweep;
+        _ = RunWorkflowAsync(downloadAfterScan: downloadImmediately);
+        return new WebActionResult(true, $"Started {(downloadImmediately ? "download" : "scan")} for {subreddit}.");
+    }
+
+    public WebActionResult WebSubmitUser(
+        string username, RedditSort sort, RedditTimeframe timeframe,
+        int limit, bool unlimited, bool deepSweep, bool downloadImmediately)
+    {
+        if (IsBusy) return new WebActionResult(false, "Another download or scan operation is already running.");
+        if (string.IsNullOrWhiteSpace(username)) return new WebActionResult(false, "Please enter a username.");
+        ActiveSourceMode = SourceMode.User;
+        UsernameInput = username;
+        UserSort = sort;
+        UserTimeframe = timeframe;
+        UserLimit = Math.Clamp(limit, 1, 100000);
+        IsUserUnlimited = unlimited;
+        UserDeepSweep = deepSweep;
+        _ = RunWorkflowAsync(downloadAfterScan: downloadImmediately);
+        return new WebActionResult(true, $"Started {(downloadImmediately ? "download" : "scan")} for {username}.");
+    }
+
+    public WebActionResult WebStartDownloadSelected()
+    {
+        if (IsBusy) return new WebActionResult(false, "Another operation is already running.");
+        if (SelectedCount == 0) return new WebActionResult(false, "No selected items in queue.");
+        _ = DownloadSelectedAsync();
+        return new WebActionResult(true, $"Downloading {SelectedCount} selected item(s).");
+    }
+
+    public WebActionResult WebRetryFailed()
+    {
+        if (IsBusy) return new WebActionResult(false, "Another operation is already running.");
+        if (FailedCount == 0) return new WebActionResult(false, "No failed items to retry.");
+        _ = RetryFailedAsync();
+        return new WebActionResult(true, "Retrying failed item(s).");
+    }
+
+    public WebActionResult WebSyncWatchlist(string? singleEntryId)
+    {
+        if (IsBusy) return new WebActionResult(false, "Another operation is already running.");
+        _ = SyncWatchlistAsync(isScheduled: false, singleEntryId: singleEntryId);
+        return new WebActionResult(true, "Watchlist sync started.");
+    }
+
+    public WebActionResult WebDeleteLibraryItem(string uniqueKey)
+    {
+        var rec = _historyStore.TryGetRecordByKey(uniqueKey);
+        if (rec is null || string.IsNullOrWhiteSpace(rec.LocalPath))
+            return new WebActionResult(false, "Item not found in library.");
+
+        var libMatch = LibraryItems.FirstOrDefault(x =>
+            string.Equals(x.UniqueKey, uniqueKey, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(x.LocalFilePath, rec.LocalPath, StringComparison.OrdinalIgnoreCase));
+
+        if (libMatch is not null)
+        {
+            DeleteMediaFile(libMatch);
+            return new WebActionResult(true, $"Deleted {Path.GetFileName(rec.LocalPath)}.");
+        }
+
+        var path = rec.LocalPath;
+        _ = Task.Run(() =>
+        {
+            if (RecycleBinHelper.DeleteFile(path, allowRecycleBin: true, out _))
+            {
+                _historyStore.RemoveRecordByPath(path);
+                _loadedLibraryVersion = _historyStore.Version;
+                EmitWebEvent("library");
+                EmitWebEvent("status");
+            }
+        });
+        return new WebActionResult(true, $"Deleted {Path.GetFileName(path)}.");
+    }
+
     public void RefreshWatchlistCount()
     {
         WatchlistCount = _watchlistStore.Load().Count(e => e.Enabled);
+        EmitWebEvent("watchlist");
+        EmitWebEvent("status");
     }
 
     public async Task RefreshOfflineLibraryAsync(bool force = false)
@@ -985,6 +1172,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
             _historyStore.RemoveRecordByPath(path);
             _loadedLibraryVersion = _historyStore.Version;
+            EmitWebEvent("library");
+            EmitWebEvent("queue");
+            EmitWebEvent("status");
         });
     }
 
@@ -1051,8 +1241,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _ = RefreshFfmpegStatusAsync();
         if (IsSignedInUser)
             _ = RefreshPersonalListsAsync();
+        _ = SyncWebServerStateAsync();
 
         AppendLog("Settings saved.");
+        EmitWebEvent("settings");
+        EmitWebEvent("status");
     }
 
     public void AddDroppedText(string text)
@@ -1556,7 +1749,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     _pendingQueueViewRefresh = true;
                 if (!_statsCoalesceTimer.IsEnabled)
                     _statsCoalesceTimer.Start();
+
+                if (p.Status == DownloadStatus.Completed)
+                    EmitWebEvent("library");
             }
+
+            EmitWebEvent("progress");
         });
     }
 
@@ -2075,6 +2273,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(FailedCount));
         OnPropertyChanged(nameof(HasQueueItems));
         RaiseCommandStates();
+        EmitWebEvent("queue");
+        EmitWebEvent("status");
     }
 
     private void RaiseCommandStates()
@@ -2117,10 +2317,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     LogEntries.RemoveAt(0);
             });
         }
+        EmitWebEvent("log", line);
     }
 
     public void Dispose()
     {
+        try { _webHost?.StopAsync().GetAwaiter().GetResult(); } catch { }
+        try { _webHost?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+        _webHost = null;
+        _webBridge?.Dispose();
+        _webBridge = null;
+
         _autoSyncTimer.Stop();
         _queueSearchDebounce.Stop();
         _librarySearchDebounce.Stop();

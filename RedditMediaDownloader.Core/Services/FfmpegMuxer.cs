@@ -13,8 +13,10 @@ public static class FfmpegMuxer
         if (!string.IsNullOrWhiteSpace(configuredPath) && File.Exists(configuredPath))
             return configuredPath;
 
+        var exeName = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
+
         // Check app directory first
-        var localExe = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
+        var localExe = Path.Combine(AppContext.BaseDirectory, exeName);
         if (File.Exists(localExe))
             return localExe;
 
@@ -26,7 +28,7 @@ public static class FfmpegMuxer
             {
                 try
                 {
-                    var candidate = Path.Combine(dir.Trim().Trim('"'), "ffmpeg.exe");
+                    var candidate = Path.Combine(dir.Trim().Trim('"'), exeName);
                     if (File.Exists(candidate))
                         return candidate;
                 }
@@ -37,14 +39,21 @@ public static class FfmpegMuxer
             }
         }
 
-        // Common Windows install locations
-        string[] commonPaths =
-        [
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
-            @"C:\ffmpeg\bin\ffmpeg.exe",
-            @"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
-            @"C:\ProgramData\chocolatey\bin\ffmpeg.exe"
-        ];
+        // Common OS-native install locations (Windows, Linux, macOS Intel & Apple Silicon)
+        string[] commonPaths = OperatingSystem.IsWindows()
+            ? [
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
+                @"C:\ffmpeg\bin\ffmpeg.exe",
+                @"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
+                @"C:\ProgramData\chocolatey\bin\ffmpeg.exe"
+            ]
+            : [
+                "/usr/bin/ffmpeg",
+                "/usr/local/bin/ffmpeg",
+                "/opt/homebrew/bin/ffmpeg",
+                "/opt/local/bin/ffmpeg",
+                "/snap/bin/ffmpeg"
+            ];
 
         foreach (var path in commonPaths)
         {

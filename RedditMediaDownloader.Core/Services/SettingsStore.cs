@@ -486,6 +486,29 @@ public sealed class DownloadHistoryStore : IDisposable
         MarkDownloaded(newUniqueKey, newLocalPath, newSha256, newSize, item, perceptualHash, newWidth, newHeight);
     }
 
+    public HistoryRecord? TryGetRecordByKey(string uniqueKey)
+    {
+        if (string.IsNullOrWhiteSpace(uniqueKey))
+            return null;
+        lock (_sync)
+            return _entries.TryGetValue(uniqueKey, out var rec) ? CloneRecord(rec) : null;
+    }
+
+    public HistoryRecord? TryGetRecordByPath(string localPath)
+    {
+        if (string.IsNullOrWhiteSpace(localPath))
+            return null;
+        lock (_sync)
+        {
+            foreach (var rec in _entries.Values)
+            {
+                if (string.Equals(rec.LocalPath, localPath, StringComparison.OrdinalIgnoreCase))
+                    return CloneRecord(rec);
+            }
+        }
+        return null;
+    }
+
     public List<HistoryRecord> GetLibraryRecords()
     {
         lock (_sync)

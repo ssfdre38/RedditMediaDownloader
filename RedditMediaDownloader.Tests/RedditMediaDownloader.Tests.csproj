@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RedditMediaDownloader.Core\RedditMediaDownloader.Core.csproj" />
+    <ProjectReference Include="..\RedditMediaDownloader.Web\RedditMediaDownloader.Web.csproj" />
   </ItemGroup>
 
 </Project>

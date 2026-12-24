@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>RedditMediaDownloader.Server</AssemblyName>
+    <Version>3.4.0</Version>
+    <AssemblyVersion>3.4.0.0</AssemblyVersion>
+    <FileVersion>3.4.0.0</FileVersion>
+    <Product>Reddit Media Downloader Headless Server</Product>
+    <Authors>Daniel Elliott</Authors>
+    <Description>Cross-platform headless Web UI &amp; downloader server for Windows, Linux, and macOS.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RedditMediaDownloader.Core\RedditMediaDownloader.Core.csproj" />
+    <ProjectReference Include="..\RedditMediaDownloader.Web\RedditMediaDownloader.Web.csproj" />
+  </ItemGroup>
+
+</Project>
