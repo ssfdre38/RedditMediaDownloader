@@ -13,6 +13,7 @@ public partial class MainWindow : Window
     private readonly MainViewModel _viewModel;
     private readonly ClipboardWatcher _clipboardWatcher = new();
     private readonly SystemTrayService _trayService = new();
+    private QuickPreviewWindow? _activePreviewWindow;
 
     public MainWindow()
     {
@@ -49,6 +50,8 @@ public partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            try { _activePreviewWindow?.Close(); } catch { }
+            _activePreviewWindow = null;
             _clipboardWatcher.Dispose();
             _trayService.Dispose();
             _viewModel.Dispose();
@@ -114,11 +117,34 @@ public partial class MainWindow : Window
         var startIndex = item is null ? 0 : snapshot.ToList().IndexOf(item);
         if (startIndex < 0) startIndex = 0;
 
-        var preview = new QuickPreviewWindow(snapshot, startIndex, _viewModel.Settings.UserAgent)
+        if (_activePreviewWindow is { IsLoaded: true })
         {
-            Owner = this
+            _activePreviewWindow.NavigateTo(snapshot, startIndex);
+            return;
+        }
+
+        var options = new QuickPreviewOptions
+        {
+            Settings = _viewModel.Settings,
+            ThumbnailLoader = _viewModel.ThumbnailLoader,
+            OnItemDeleted = deleted => _viewModel.DeleteMediaFile(deleted),
+            OnSaveGeometry = (w, h, l, t, max) => _viewModel.SaveViewerGeometry(w, h, l, t, max),
+            OnSavePreferences = (vol, muted, sec, stripAll) => _viewModel.SaveViewerPreferences(vol, muted, sec, stripAll)
         };
-        preview.ShowDialog();
+
+        var preview = new QuickPreviewWindow(snapshot, startIndex, options);
+        if (_viewModel.Settings.ViewerWindowLeft is null || _viewModel.Settings.ViewerWindowTop is null)
+            preview.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+        preview.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_activePreviewWindow, preview))
+                _activePreviewWindow = null;
+        };
+
+        _activePreviewWindow = preview;
+        preview.Show();
+        preview.Activate();
     }
 
     private void QuickPreviewRowButton_Click(object sender, RoutedEventArgs e)
@@ -157,10 +183,13 @@ public partial class MainWindow : Window
         var selected = sender is MenuItem { DataContext: MediaItemViewModel vm } ? vm : LibraryListBox.SelectedItem as MediaItemViewModel;
         if (selected is null) return;
 
+        var usesRecycleBin = RecycleBinHelper.SupportsRecycleBin(selected.LocalFilePath);
         var confirm = MessageBox.Show(
             this,
-            $"Permanently delete '{selected.FileName}' from disk?",
-            "Delete Downloaded File",
+            usesRecycleBin
+                ? $"Move '{selected.FileName}' to the Windows Recycle Bin?"
+                : $"Permanently delete '{selected.FileName}' from disk?",
+            usesRecycleBin ? "Move to Recycle Bin" : "Delete Downloaded File",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);
 
@@ -168,22 +197,24 @@ public partial class MainWindow : Window
             _viewModel.DeleteLibraryFile(selected);
     }
 
+    private void OpenPrimaryActionFor(MediaItemViewModel vm, IReadOnlyList<MediaItemViewModel> snapshot)
+    {
+        if (_viewModel.Settings.OpenMediaInBuiltInViewer || !vm.CanOpenFile)
+            OpenQuickPreviewFor(snapshot, vm);
+        else
+            vm.OpenFile();
+    }
+
     private void QueueListBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (QueueListBox.SelectedItem is MediaItemViewModel vm)
-        {
-            if (vm.CanOpenFile) vm.OpenFile();
-            else OpenQuickPreviewFor(_viewModel.GetFilteredQueueSnapshot(), vm);
-        }
+            OpenPrimaryActionFor(vm, _viewModel.GetFilteredQueueSnapshot());
     }
 
     private void QueueGridBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (QueueGridBox.SelectedItem is MediaItemViewModel vm)
-        {
-            if (vm.CanOpenFile) vm.OpenFile();
-            else OpenQuickPreviewFor(_viewModel.GetFilteredQueueSnapshot(), vm);
-        }
+            OpenPrimaryActionFor(vm, _viewModel.GetFilteredQueueSnapshot());
     }
 
     private void QueueListBox_PreviewKeyDown(object sender, KeyEventArgs e) =>
@@ -194,9 +225,8 @@ public partial class MainWindow : Window
 
     private void LibraryBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        var vm = (sender as ListBox)?.SelectedItem as MediaItemViewModel;
-        if (vm is not null && vm.CanOpenFile)
-            vm.OpenFile();
+        if ((sender as ListBox)?.SelectedItem is MediaItemViewModel vm)
+            OpenPrimaryActionFor(vm, _viewModel.GetFilteredLibrarySnapshot());
     }
 
     private void LibraryBox_PreviewKeyDown(object sender, KeyEventArgs e) =>
@@ -211,9 +241,9 @@ public partial class MainWindow : Window
             OpenQuickPreviewFor(snapshot, vm);
             e.Handled = true;
         }
-        else if (e.Key == Key.Enter && vm.CanOpenFile)
+        else if (e.Key == Key.Enter)
         {
-            vm.OpenFile();
+            OpenPrimaryActionFor(vm, snapshot);
             e.Handled = true;
         }
         else if (e.Key == Key.Delete && _viewModel.ActiveWorkspaceTab == Core.Models.WorkspaceTab.Queue)

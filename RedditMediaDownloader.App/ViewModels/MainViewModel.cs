@@ -237,7 +237,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         RestorePendingQueueIfEnabled();
         LibrarySummaryText = $"{_historyStore.Count:N0} saved in index — open Downloaded Library to browse";
 
-        AppendLog("Reddit Media Downloader v3.2.0 initialized.");
+        AppendLog("Reddit Media Downloader v3.3.0 initialized.");
         _ = Task.Run(() => MediaDownloaderService.SweepStaleStagingFiles());
         _ = RefreshFfmpegStatusAsync();
         if (IsSignedInUser)
@@ -278,6 +278,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public DownloadHistoryStore HistoryStore => _historyStore;
     public WatchlistStore WatchlistStore => _watchlistStore;
     public RedditClient RedditClient => _redditClient;
+    public ThumbnailLoader ThumbnailLoader => _thumbnailLoader;
 
     public WorkspaceTab ActiveWorkspaceTab
     {
@@ -747,6 +748,25 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         SaveQuickSettings();
     }
 
+    public void SaveViewerGeometry(double width, double height, double left, double top, bool maximized)
+    {
+        _settings.ViewerWindowWidth = width;
+        _settings.ViewerWindowHeight = height;
+        _settings.ViewerWindowLeft = left;
+        _settings.ViewerWindowTop = top;
+        _settings.ViewerWindowMaximized = maximized;
+        SaveQuickSettings();
+    }
+
+    public void SaveViewerPreferences(double volume, bool muted, int slideshowSeconds, bool showFilmstripForAll)
+    {
+        _settings.ViewerVolume = Math.Clamp(volume, 0.0, 1.0);
+        _settings.ViewerMuted = muted;
+        _settings.ViewerSlideshowSeconds = Math.Clamp(slideshowSeconds, 2, 60);
+        _settings.ViewerShowFilmstripForAll = showFilmstripForAll;
+        SaveQuickSettings();
+    }
+
     public void SavePendingQueueSnapshot(bool synchronous = false)
     {
         if (!_settings.PersistPendingQueue)
@@ -908,7 +928,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    public void DeleteLibraryFile(MediaItemViewModel vm)
+    public void DeleteLibraryFile(MediaItemViewModel vm) => DeleteMediaFile(vm);
+
+    public void DeleteMediaFile(MediaItemViewModel vm)
     {
         if (string.IsNullOrWhiteSpace(vm.LocalFilePath))
             return;
@@ -916,26 +938,53 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         var path = vm.LocalFilePath;
         var fileName = Path.GetFileName(path);
 
-        // Update UI immediately without rebuilding the entire 10,000-item library
-        LibraryItems.Remove(vm);
+        // Remove from Library if present (match by reference or same local path)
+        if (!LibraryItems.Remove(vm))
+        {
+            var libMatch = LibraryItems.FirstOrDefault(x =>
+                string.Equals(x.LocalFilePath, path, StringComparison.OrdinalIgnoreCase));
+            if (libMatch is not null)
+                LibraryItems.Remove(libMatch);
+        }
+
+        // Remove from Queue if present (when not busy) or clear local path state if busy
+        var queueMatch = Queue.Contains(vm)
+            ? vm
+            : Queue.FirstOrDefault(x => string.Equals(x.LocalFilePath, path, StringComparison.OrdinalIgnoreCase));
+        if (queueMatch is not null)
+        {
+            if (!IsBusy)
+            {
+                Queue.Remove(queueMatch);
+                _itemLookup.Remove(queueMatch.UniqueKey);
+                RefreshStats();
+                SavePendingQueueSnapshot();
+            }
+            else
+            {
+                queueMatch.LocalFilePath = null;
+                queueMatch.Status = DownloadStatus.Cancelled;
+                queueMatch.StatusText = "Deleted";
+            }
+        }
+
         OnPropertyChanged(nameof(HasLibraryItems));
         UpdateLibrarySummary();
-        StatusMessage = $"Deleted {fileName} from disk.";
+        StatusMessage = RecycleBinHelper.SupportsRecycleBin(path)
+            ? $"Moved {fileName} to Recycle Bin."
+            : $"Deleted {fileName} from disk.";
 
         _ = Task.Run(() =>
         {
-            try
-            {
-                if (File.Exists(path))
-                    File.Delete(path);
-                _historyStore.RemoveRecordByPath(path);
-                _loadedLibraryVersion = _historyStore.Version;
-            }
-            catch (Exception ex)
+            if (!RecycleBinHelper.DeleteFile(path, allowRecycleBin: true, out var error))
             {
                 Application.Current?.Dispatcher.InvokeAsync(() =>
-                    StatusMessage = $"Could not delete file: {ex.Message}");
+                    StatusMessage = $"Could not delete file: {error}");
+                return;
             }
+
+            _historyStore.RemoveRecordByPath(path);
+            _loadedLibraryVersion = _historyStore.Version;
         });
     }
 

@@ -15,10 +15,15 @@ public static partial class WindowChromeHelper
     [LibraryImport("dwmapi.dll")]
     private static partial int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
-    public static void EnableDarkTitleBar(Window window)
+    public static void EnableDarkTitleBar(Window window, bool clampToPrimaryWorkArea = true)
     {
         if (window.WindowStartupLocation != WindowStartupLocation.CenterOwner)
-            ClampToWorkArea(window);
+        {
+            if (clampToPrimaryWorkArea)
+                ClampToWorkArea(window);
+            else
+                ClampToVirtualScreen(window);
+        }
 
         window.SourceInitialized += (_, _) =>
         {
@@ -37,7 +42,42 @@ public static partial class WindowChromeHelper
             }
         };
 
-        window.Loaded += (_, _) => ClampToWorkArea(window);
+        window.Loaded += (_, _) =>
+        {
+            if (clampToPrimaryWorkArea)
+                ClampToWorkArea(window);
+            else
+                ClampToVirtualScreen(window);
+        };
+    }
+
+    public static void ClampToVirtualScreen(Window window)
+    {
+        if (window.WindowState == WindowState.Maximized)
+            return;
+
+        var vLeft = SystemParameters.VirtualScreenLeft;
+        var vTop = SystemParameters.VirtualScreenTop;
+        var vWidth = SystemParameters.VirtualScreenWidth;
+        var vHeight = SystemParameters.VirtualScreenHeight;
+        if (vWidth <= 0 || vHeight <= 0)
+            return;
+
+        var actualW = double.IsNaN(window.Width) ? window.ActualWidth : window.Width;
+        var actualH = double.IsNaN(window.Height) ? window.ActualHeight : window.Height;
+        if (actualW <= 0 || actualH <= 0)
+            return;
+
+        // Only pull back if the window title bar would be completely unreachable off-screen
+        var vRight = vLeft + vWidth;
+        var vBottom = vTop + vHeight;
+        var left = double.IsNaN(window.Left) ? SystemParameters.WorkArea.Left + (SystemParameters.WorkArea.Width - actualW) / 2.0 : window.Left;
+        var top = double.IsNaN(window.Top) ? SystemParameters.WorkArea.Top + (SystemParameters.WorkArea.Height - actualH) / 2.0 : window.Top;
+
+        if (left + 80 > vRight || left + actualW - 80 < vLeft || top < vTop - 10 || top + 60 > vBottom)
+        {
+            ClampToWorkArea(window);
+        }
     }
 
     public static void ClampToWorkArea(Window window)

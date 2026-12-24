@@ -46,6 +46,7 @@ public partial class SettingsWindow : Window
         EmbedMp4MetadataCheckBox.IsChecked = _workingCopy.EmbedMp4Metadata;
         PersistPendingQueueCheckBox.IsChecked = _workingCopy.PersistPendingQueue;
         AutoRemoveFailedCheckBox.IsChecked = _workingCopy.AutoRemoveFailedFromQueue;
+        OpenInBuiltInViewerCheckBox.IsChecked = _workingCopy.OpenMediaInBuiltInViewer;
         OpenInWindowsPhotosCheckBox.IsChecked = _workingCopy.OpenImagesAndGifsInWindowsPhotos;
         MinimizeToTrayCheckBox.IsChecked = _workingCopy.MinimizeToTray;
         NotifyOnCompletionCheckBox.IsChecked = _workingCopy.NotifyOnCompletion;
@@ -332,6 +333,7 @@ public partial class SettingsWindow : Window
         _workingCopy.EmbedMp4Metadata = EmbedMp4MetadataCheckBox.IsChecked == true;
         _workingCopy.PersistPendingQueue = PersistPendingQueueCheckBox.IsChecked == true;
         _workingCopy.AutoRemoveFailedFromQueue = AutoRemoveFailedCheckBox.IsChecked == true;
+        _workingCopy.OpenMediaInBuiltInViewer = OpenInBuiltInViewerCheckBox.IsChecked == true;
         _workingCopy.OpenImagesAndGifsInWindowsPhotos = OpenInWindowsPhotosCheckBox.IsChecked == true;
         _workingCopy.MinimizeToTray = MinimizeToTrayCheckBox.IsChecked == true;
         _workingCopy.NotifyOnCompletion = NotifyOnCompletionCheckBox.IsChecked == true;

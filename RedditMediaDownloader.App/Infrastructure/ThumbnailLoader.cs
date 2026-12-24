@@ -151,7 +151,7 @@ public sealed class ThumbnailLoader : IDisposable
 
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             var ua = string.IsNullOrWhiteSpace(userAgent)
-                ? "windows:RedditMediaDownloader:v3.2.0 (by /u/dotnet_desktop_app)"
+                ? "windows:RedditMediaDownloader:v3.3.0 (by /u/dotnet_desktop_app)"
                 : userAgent.Trim();
             req.Headers.TryAddWithoutValidation("User-Agent", ua);
 

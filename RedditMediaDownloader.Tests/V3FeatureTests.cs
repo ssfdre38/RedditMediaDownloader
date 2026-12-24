@@ -902,6 +902,102 @@ public sealed class V3FeatureTests
         }
     }
 
+    [Fact]
+    public void ViewerViewportMath_FitAndRotationSwapBoundsCleanlyWithoutClipping()
+    {
+        // 4000x2000 landscape photo in a 1000x800 stage
+        Assert.Equal(0.25, ViewerViewportMath.ComputeFitScale(4000, 2000, 1000, 800, 0, ViewerFitMode.FitScreen), 5);
+        Assert.Equal(1.0, ViewerViewportMath.ComputeFitScale(4000, 2000, 1000, 800, 0, ViewerFitMode.ActualPixels), 5);
+        Assert.Equal(0.25, ViewerViewportMath.ComputeFitScale(4000, 2000, 1000, 800, 0, ViewerFitMode.FitWidth), 5);
+        Assert.Equal(0.40, ViewerViewportMath.ComputeFitScale(4000, 2000, 1000, 800, 0, ViewerFitMode.FitHeight), 5);
+
+        // Rotated 90° -> effective dimensions become 2000x4000; FitScreen must fit height (800 / 4000 = 0.20)
+        Assert.Equal(0.20, ViewerViewportMath.ComputeFitScale(4000, 2000, 1000, 800, 90, ViewerFitMode.FitScreen), 5);
+        Assert.Equal(0.20, ViewerViewportMath.ComputeFitScale(4000, 2000, 1000, 800, 270, ViewerFitMode.FitScreen), 5);
+        Assert.Equal(0.50, ViewerViewportMath.ComputeFitScale(4000, 2000, 1000, 800, 90, ViewerFitMode.FitWidth), 5);
+    }
+
+    [Fact]
+    public void ViewerViewportMath_ZoomToCursor_KeepsPointUnderCursorStationaryAndClampsPan()
+    {
+        // Stage 1000x800 (center 500,400), cursor at (700, 300) => offset (+200, -100) from center
+        var (scale, panX, panY) = ViewerViewportMath.ComputeZoomToPoint(
+            currentScale: 1.0, targetScale: 2.0,
+            panX: 0, panY: 0,
+            cursorX: 700, cursorY: 300,
+            stageWidth: 1000, stageHeight: 800);
+
+        Assert.Equal(2.0, scale, 5);
+        Assert.Equal(-200.0, panX, 5);
+        Assert.Equal(100.0, panY, 5);
+
+        // Verify clamping: 1000x600 image at scale 2.0 => 2000x1200 in 1000x800 stage
+        // Max pan X = (2000 - 1000)/2 = 500; Max pan Y = (1200 - 800)/2 = 200
+        var (clampedX, clampedY) = ViewerViewportMath.ClampPan(999, -999, 1000, 600, 0, 2.0, 1000, 800);
+        Assert.Equal(500.0, clampedX, 5);
+        Assert.Equal(-200.0, clampedY, 5);
+
+        // When image fits inside stage, pan snaps cleanly to 0
+        var (zeroX, zeroY) = ViewerViewportMath.ClampPan(150, -150, 800, 600, 0, 0.5, 1000, 800);
+        Assert.Equal(0.0, zeroX, 5);
+        Assert.Equal(0.0, zeroY, 5);
+    }
+
+    [Fact]
+    public void ViewerViewportMath_MinimapExifAndFilmstripWindow_BehaveAccurately()
+    {
+        // Minimap hidden when image fits stage
+        var hidden = ViewerViewportMath.ComputeMinimapRect(0, 0, 800, 600, 0, 1.0, 1000, 800, 144, 108);
+        Assert.False(hidden.IsVisible);
+
+        // Minimap visible and centered when zoomed 2x (1600x1200 in 800x600 stage -> 50% viewport centered)
+        var centered = ViewerViewportMath.ComputeMinimapRect(0, 0, 800, 600, 0, 2.0, 800, 600, 160, 120);
+        Assert.True(centered.IsVisible);
+        Assert.Equal(80.0, centered.Width, 5);
+        Assert.Equal(60.0, centered.Height, 5);
+        Assert.Equal(40.0, centered.Left, 5);
+        Assert.Equal(30.0, centered.Top, 5);
+
+        // EXIF orientations 1..8 (Flip first, then Rotate CW)
+        Assert.True(ViewerViewportMath.ResolveExifTransform(1).IsIdentity);
+        Assert.Equal(new ExifOrientationTransform(90, false, false), ViewerViewportMath.ResolveExifTransform(6));
+        Assert.Equal(new ExifOrientationTransform(270, false, false), ViewerViewportMath.ResolveExifTransform(8));
+        Assert.Equal(new ExifOrientationTransform(270, true, false), ViewerViewportMath.ResolveExifTransform(5));
+        Assert.Equal(new ExifOrientationTransform(90, true, false), ViewerViewportMath.ResolveExifTransform(7));
+
+        // Supported extensions include modern WIC & video formats
+        Assert.True(ViewerViewportMath.IsSupportedLocalImageExtension(".avif"));
+        Assert.True(ViewerViewportMath.IsSupportedLocalImageExtension(".heic"));
+        Assert.True(ViewerViewportMath.IsSupportedLocalImageExtension(".jfif"));
+        Assert.True(ViewerViewportMath.IsSupportedLocalVideoExtension(".mkv"));
+        Assert.False(ViewerViewportMath.IsSupportedLocalImageExtension(".mp4"));
+
+        // Bounded filmstrip window around index
+        Assert.Equal((0, 9), ViewerViewportMath.GetFilmstripWindowRange(10, 5, 35));
+        Assert.Equal((0, 34), ViewerViewportMath.GetFilmstripWindowRange(500, 3, 35));
+        Assert.Equal((465, 499), ViewerViewportMath.GetFilmstripWindowRange(500, 498, 35));
+        Assert.Equal((83, 117), ViewerViewportMath.GetFilmstripWindowRange(500, 100, 35));
+
+        // AppSettings viewer preferences round-trip in Clone()
+        var settings = new AppSettings
+        {
+            OpenMediaInBuiltInViewer = false,
+            ViewerWindowWidth = 1400,
+            ViewerWindowHeight = 900,
+            ViewerVolume = 0.42,
+            ViewerMuted = true,
+            ViewerSlideshowSeconds = 8,
+            ViewerShowFilmstripForAll = true
+        };
+        var clone = settings.Clone();
+        Assert.False(clone.OpenMediaInBuiltInViewer);
+        Assert.Equal(1400, clone.ViewerWindowWidth);
+        Assert.Equal(0.42, clone.ViewerVolume);
+        Assert.True(clone.ViewerMuted);
+        Assert.Equal(8, clone.ViewerSlideshowSeconds);
+        Assert.True(clone.ViewerShowFilmstripForAll);
+    }
+
     private static async Task RunFfmpegAsync(string ffmpeg, string[] args)
     {
         var psi = new ProcessStartInfo { FileName = ffmpeg, UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true };

@@ -197,8 +197,11 @@
                         <CheckBox x:Name="AutoRemoveFailedCheckBox"
                                   Content="Automatically remove failed items from the download list (logged in Activity Log; still retryable)"
                                   Margin="0,0,0,6"/>
+                        <CheckBox x:Name="OpenInBuiltInViewerCheckBox"
+                                  Content="Open downloaded media in Built-In Media Viewer on double-click / Enter"
+                                  Margin="0,0,0,6"/>
                         <CheckBox x:Name="OpenInWindowsPhotosCheckBox"
-                                  Content="Open images and GIFs in Windows Photos app by default"
+                                  Content="Use Windows Photos app when opening images and GIFs externally"
                                   Margin="0,0,0,6"/>
                         <CheckBox x:Name="MinimizeToTrayCheckBox"
                                   Content="Minimize to Windows system tray"

@@ -52,6 +52,18 @@ public sealed class AppSettings
     public double? SavedWindowTop { get; set; }
     public bool SavedWindowMaximized { get; set; }
 
+    public double? ViewerWindowWidth { get; set; }
+    public double? ViewerWindowHeight { get; set; }
+    public double? ViewerWindowLeft { get; set; }
+    public double? ViewerWindowTop { get; set; }
+    public bool ViewerWindowMaximized { get; set; }
+    public double ViewerVolume { get; set; } = 0.85;
+    public bool ViewerMuted { get; set; }
+    public int ViewerSlideshowSeconds { get; set; } = 5;
+    public bool ViewerShowFilmstripForAll { get; set; }
+
+    public bool OpenMediaInBuiltInViewer { get; set; } = true;
+
     public bool OpenImagesAndGifsInWindowsPhotos { get; set; } = true;
 
     public bool MinimizeToTray { get; set; } = false;
@@ -134,6 +146,16 @@ public sealed class AppSettings
         SavedWindowLeft = SavedWindowLeft,
         SavedWindowTop = SavedWindowTop,
         SavedWindowMaximized = SavedWindowMaximized,
+        ViewerWindowWidth = ViewerWindowWidth,
+        ViewerWindowHeight = ViewerWindowHeight,
+        ViewerWindowLeft = ViewerWindowLeft,
+        ViewerWindowTop = ViewerWindowTop,
+        ViewerWindowMaximized = ViewerWindowMaximized,
+        ViewerVolume = ViewerVolume,
+        ViewerMuted = ViewerMuted,
+        ViewerSlideshowSeconds = ViewerSlideshowSeconds,
+        ViewerShowFilmstripForAll = ViewerShowFilmstripForAll,
+        OpenMediaInBuiltInViewer = OpenMediaInBuiltInViewer,
         OpenImagesAndGifsInWindowsPhotos = OpenImagesAndGifsInWindowsPhotos,
         MinimizeToTray = MinimizeToTray,
         NotifyOnCompletion = NotifyOnCompletion,

@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using RedditMediaDownloader.App.Infrastructure;
 using RedditMediaDownloader.Core.Models;
+using RedditMediaDownloader.Core.Services;
 
 namespace RedditMediaDownloader.App.ViewModels;
 
@@ -212,7 +213,7 @@ public sealed class MediaItemViewModel : ObservableObject
         if (CanOpenFile && !string.IsNullOrWhiteSpace(LocalFilePath))
         {
             var ext = Path.GetExtension(LocalFilePath).ToLowerInvariant();
-            if (ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".webp" or ".bmp")
+            if (ViewerViewportMath.IsSupportedLocalImageExtension(ext) || ext == ".gif")
             {
                 _thumbnailLoadRequested = true;
                 var localBmp = await loader.LoadLocalAsync(LocalFilePath);
