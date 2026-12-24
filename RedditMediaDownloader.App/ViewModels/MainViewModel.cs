@@ -38,6 +38,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly DispatcherTimer _autoSyncTimer;
     private readonly DispatcherTimer _queueSearchDebounce;
     private readonly DispatcherTimer _librarySearchDebounce;
+    private readonly DispatcherTimer _statsCoalesceTimer;
+    private bool _pendingQueueViewRefresh;
 
     private AppSettings _settings;
     private CancellationTokenSource? _activeCts;
@@ -213,6 +215,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             LibraryView.Refresh();
         };
 
+        _statsCoalesceTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(180) };
+        _statsCoalesceTimer.Tick += (_, _) =>
+        {
+            _statsCoalesceTimer.Stop();
+            RefreshStats();
+            if (_pendingQueueViewRefresh)
+            {
+                _pendingQueueViewRefresh = false;
+                QueueView.Refresh();
+            }
+        };
+
         _autoSyncTimer = new DispatcherTimer();
         _autoSyncTimer.Tick += AutoSyncTimer_Tick;
         ConfigureAutoSyncTimer();
@@ -221,7 +235,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         RestorePendingQueueIfEnabled();
         LibrarySummaryText = $"{_historyStore.Count:N0} saved in index — open Downloaded Library to browse";
 
-        AppendLog("Reddit Media Downloader v3.1.2 initialized.");
+        AppendLog("Reddit Media Downloader v3.1.3 initialized.");
         _ = RefreshFfmpegStatusAsync();
         if (IsSignedInUser)
             _ = RefreshPersonalListsAsync();
@@ -1030,7 +1044,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         try
         {
             SyncSettingsFromQuickControls();
-            Directory.CreateDirectory(_settings.OutputDirectory);
+            var outDir = _settings.OutputDirectory;
+            await Task.Run(() => Directory.CreateDirectory(outDir), ct);
 
             var channel = Channel.CreateUnbounded<MediaItem>();
             var totalQueued = 0;
@@ -1188,7 +1203,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             }
 
             SyncSettingsFromQuickControls();
-            Directory.CreateDirectory(_settings.OutputDirectory);
+            var outDir = _settings.OutputDirectory;
+            await Task.Run(() => Directory.CreateDirectory(outDir), ct);
 
             var channel = Channel.CreateUnbounded<MediaItem>();
             var totalQueuedForRun = 0;
@@ -1411,7 +1427,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             return;
 
         SyncSettingsFromQuickControls();
-        Directory.CreateDirectory(_settings.OutputDirectory);
+        var outDir = _settings.OutputDirectory;
+        await Task.Run(() => Directory.CreateDirectory(outDir), ct);
 
         IsIndeterminateProgress = false;
         OverallProgress = 0;
@@ -1470,9 +1487,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     OverallProgress = Math.Min(100, done * 100.0 / total);
                     StatusMessage = $"Downloading... {done:N0}/{total:N0} ({CompletedCount:N0} saved, {SkippedCount:N0} skipped, {FailedCount:N0} failed)";
                 }
-                RefreshStats();
                 if (SelectedQueueFilter is QueueFilterMode.Completed or QueueFilterMode.Failed or QueueFilterMode.Queued)
-                    QueueView.Refresh();
+                    _pendingQueueViewRefresh = true;
+                if (!_statsCoalesceTimer.IsEnabled)
+                    _statsCoalesceTimer.Start();
             }
         });
     }
@@ -1508,6 +1526,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void FinishRunTokens()
     {
+        _statsCoalesceTimer.Stop();
         _pauseSource?.Resume();
         _pauseSource = null;
         IsPaused = false;
@@ -1515,6 +1534,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         IsIndeterminateProgress = false;
         IsBusy = false;
         RefreshStats();
+        if (_pendingQueueViewRefresh)
+        {
+            _pendingQueueViewRefresh = false;
+            QueueView.Refresh();
+        }
     }
 
     private void TogglePauseResume()
@@ -1596,7 +1620,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (entry is not null)
         {
             entries.Add(entry);
-            _watchlistStore.Save(entries);
+            _ = _watchlistStore.SaveAsync(entries);
             RefreshWatchlistCount();
             StatusMessage = $"Added {entry.DisplayLabel} to Watchlist.";
             AppendLog(StatusMessage);
@@ -2035,6 +2059,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _autoSyncTimer.Stop();
         _queueSearchDebounce.Stop();
         _librarySearchDebounce.Stop();
+        _statsCoalesceTimer.Stop();
         _libraryLoadCts?.Cancel();
         _libraryLoadCts?.Dispose();
         SavePendingQueueSnapshot(synchronous: true);

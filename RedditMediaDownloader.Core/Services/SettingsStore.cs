@@ -570,7 +570,9 @@ public sealed class WatchlistStore
         Converters = { new JsonStringEnumConverter() }
     };
 
+    private readonly Lock _sync = new();
     private readonly Lock _ioLock = new();
+    private List<WatchlistEntry>? _cache;
 
     public string WatchlistPath { get; }
 
@@ -584,22 +586,66 @@ public sealed class WatchlistStore
 
     public List<WatchlistEntry> Load()
     {
+        lock (_sync)
+        {
+            if (_cache is not null)
+                return CloneEntries(_cache);
+        }
+
+        List<WatchlistEntry> loaded = [];
         try
         {
             var json = AtomicFileWriter.ReadAllTextShared(WatchlistPath);
             if (!string.IsNullOrWhiteSpace(json))
-                return JsonSerializer.Deserialize<List<WatchlistEntry>>(json, JsonOptions) ?? [];
+                loaded = JsonSerializer.Deserialize<List<WatchlistEntry>>(json, JsonOptions) ?? [];
         }
         catch { }
 
-        return [];
+        lock (_sync)
+        {
+            _cache ??= loaded;
+            return CloneEntries(_cache);
+        }
     }
 
     public void Save(IEnumerable<WatchlistEntry> entries)
     {
-        var json = JsonSerializer.Serialize(entries.ToList(), JsonOptions);
+        var snapshot = CloneEntries(entries);
+        lock (_sync)
+            _cache = snapshot;
+
+        var json = JsonSerializer.Serialize(snapshot, JsonOptions);
         AtomicFileWriter.WriteAllTextAtomic(WatchlistPath, json, _ioLock);
     }
+
+    public Task SaveAsync(IEnumerable<WatchlistEntry> entries)
+    {
+        var snapshot = CloneEntries(entries);
+        lock (_sync)
+            _cache = snapshot;
+
+        var json = JsonSerializer.Serialize(snapshot, JsonOptions);
+        return Task.Run(() =>
+        {
+            try { AtomicFileWriter.WriteAllTextAtomic(WatchlistPath, json, _ioLock); } catch { }
+        });
+    }
+
+    private static List<WatchlistEntry> CloneEntries(IEnumerable<WatchlistEntry> entries) =>
+        entries.Select(e => new WatchlistEntry
+        {
+            Id = e.Id,
+            SourceMode = e.SourceMode,
+            Target = e.Target,
+            Sort = e.Sort,
+            Timeframe = e.Timeframe,
+            Limit = e.Limit,
+            IsUnlimited = e.IsUnlimited,
+            DeepSweep = e.DeepSweep,
+            Enabled = e.Enabled,
+            LastSyncedUtc = e.LastSyncedUtc,
+            LastMediaFound = e.LastMediaFound
+        }).ToList();
 }
 
 public sealed class QueuePersistenceStore

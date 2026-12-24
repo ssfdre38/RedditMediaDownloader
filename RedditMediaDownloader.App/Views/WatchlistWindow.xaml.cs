@@ -11,13 +11,30 @@ public partial class WatchlistWindow : Window
 {
     public sealed class WatchlistRowViewModel
     {
-        public WatchlistRowViewModel(WatchlistEntry entry) => Entry = entry;
+        private readonly Action _onModified;
+
+        public WatchlistRowViewModel(WatchlistEntry entry, Action onModified)
+        {
+            Entry = entry;
+            _onModified = onModified;
+        }
 
         public WatchlistEntry Entry { get; }
         public string Id => Entry.Id;
         public string DisplayLabel => Entry.DisplayLabel;
         public RedditSort Sort => Entry.Sort;
-        public bool Enabled { get => Entry.Enabled; set => Entry.Enabled = value; }
+        public bool Enabled
+        {
+            get => Entry.Enabled;
+            set
+            {
+                if (Entry.Enabled != value)
+                {
+                    Entry.Enabled = value;
+                    _onModified();
+                }
+            }
+        }
         public string LimitText => Entry.IsUnlimited ? "Unlimited" : Entry.Limit.ToString("N0");
         public string LastSyncText => Entry.LastSyncedUtc is { } dt
             ? $"{dt.ToLocalTime():g} ({Entry.LastMediaFound} media)"
@@ -26,6 +43,7 @@ public partial class WatchlistWindow : Window
 
     private readonly WatchlistStore _store;
     private readonly ObservableCollection<WatchlistRowViewModel> _rows = [];
+    private bool _isDirty;
 
     public bool SyncRequested { get; private set; }
 
@@ -36,11 +54,13 @@ public partial class WatchlistWindow : Window
 
         _store = store;
         foreach (var entry in _store.Load())
-            _rows.Add(new WatchlistRowViewModel(entry));
+            _rows.Add(new WatchlistRowViewModel(entry, MarkDirty));
 
         WatchlistBox.ItemsSource = _rows;
-        Closing += (_, _) => SaveAll();
+        Closing += (_, _) => FlushSaveIfDirty();
     }
+
+    private void MarkDirty() => _isDirty = true;
 
     private void AddEntry_Click(object sender, RoutedEventArgs e)
     {
@@ -77,8 +97,9 @@ public partial class WatchlistWindow : Window
             Enabled = true
         };
 
-        _rows.Add(new WatchlistRowViewModel(entry));
-        SaveAll();
+        _rows.Add(new WatchlistRowViewModel(entry, MarkDirty));
+        _isDirty = true;
+        FlushSaveIfDirty();
         AddTargetBox.Clear();
     }
 
@@ -90,14 +111,15 @@ public partial class WatchlistWindow : Window
             if (target is not null)
             {
                 _rows.Remove(target);
-                SaveAll();
+                _isDirty = true;
+                FlushSaveIfDirty();
             }
         }
     }
 
     private void SyncNow_Click(object sender, RoutedEventArgs e)
     {
-        SaveAll();
+        FlushSaveIfDirty();
         SyncRequested = true;
         DialogResult = true;
         Close();
@@ -105,13 +127,17 @@ public partial class WatchlistWindow : Window
 
     private void Close_Click(object sender, RoutedEventArgs e)
     {
-        SaveAll();
+        FlushSaveIfDirty();
         DialogResult = false;
         Close();
     }
 
-    private void SaveAll()
+    private void FlushSaveIfDirty()
     {
-        _store.Save(_rows.Select(r => r.Entry));
+        if (!_isDirty)
+            return;
+
+        _isDirty = false;
+        _ = _store.SaveAsync(_rows.Select(r => r.Entry));
     }
 }

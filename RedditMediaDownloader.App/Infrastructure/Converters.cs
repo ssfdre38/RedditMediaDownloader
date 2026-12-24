@@ -17,11 +17,11 @@ public static partial class WindowChromeHelper
 
     public static void EnableDarkTitleBar(Window window)
     {
-        ClampToWorkArea(window);
+        if (window.WindowStartupLocation != WindowStartupLocation.CenterOwner)
+            ClampToWorkArea(window);
 
         window.SourceInitialized += (_, _) =>
         {
-            ClampToWorkArea(window);
             try
             {
                 var hwnd = new WindowInteropHelper(window).Handle;
