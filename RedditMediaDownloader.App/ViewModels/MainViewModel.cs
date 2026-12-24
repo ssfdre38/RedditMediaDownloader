@@ -221,7 +221,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         RestorePendingQueueIfEnabled();
         LibrarySummaryText = $"{_historyStore.Count:N0} saved in index — open Downloaded Library to browse";
 
-        AppendLog("Reddit Media Downloader v3.1.1 initialized.");
+        AppendLog("Reddit Media Downloader v3.1.2 initialized.");
         _ = RefreshFfmpegStatusAsync();
         if (IsSignedInUser)
             _ = RefreshPersonalListsAsync();

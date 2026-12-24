@@ -89,11 +89,11 @@
                                 <TextBlock Text="{Binding DisplayLabel}" FontSize="13.5" FontWeight="SemiBold"/>
                                 <TextBlock FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}">
                                     <Run Text="Sort: "/>
-                                    <Run Text="{Binding Sort}"/>
+                                    <Run Text="{Binding Sort, Mode=OneWay}"/>
                                     <Run Text="  •  Limit: "/>
-                                    <Run Text="{Binding LimitText}"/>
+                                    <Run Text="{Binding LimitText, Mode=OneWay}"/>
                                     <Run Text="  •  Last Sync: "/>
-                                    <Run Text="{Binding LastSyncText}"/>
+                                    <Run Text="{Binding LastSyncText, Mode=OneWay}"/>
                                 </TextBlock>
                             </StackPanel>
 

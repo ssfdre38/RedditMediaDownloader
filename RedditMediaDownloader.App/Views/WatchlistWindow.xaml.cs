@@ -39,6 +39,7 @@ public partial class WatchlistWindow : Window
             _rows.Add(new WatchlistRowViewModel(entry));
 
         WatchlistBox.ItemsSource = _rows;
+        Closing += (_, _) => SaveAll();
     }
 
     private void AddEntry_Click(object sender, RoutedEventArgs e)
