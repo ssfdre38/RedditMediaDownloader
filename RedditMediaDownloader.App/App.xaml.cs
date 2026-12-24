@@ -54,7 +54,7 @@ public partial class App : Application
 
         try
         {
-            _headlessBridge = new HeadlessAppBridge(dataDir, outputDir, appVersion: "3.4.0");
+            _headlessBridge = new HeadlessAppBridge(dataDir, outputDir, appVersion: "3.4.1");
             var s = _headlessBridge.GetSettings();
             var dirty = false;
             if (!string.IsNullOrWhiteSpace(bind)) { s.WebUiBindAddress = bind.Trim(); dirty = true; }

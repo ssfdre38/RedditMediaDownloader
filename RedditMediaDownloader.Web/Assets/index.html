@@ -359,6 +359,15 @@
           </div>
 
           <div class="card">
+            <div class="card-head">
+              <h3>Network &amp; VPN / Mesh Endpoints</h3>
+              <button id="refreshNetBtn" class="btn btn-secondary btn-sm">Refresh</button>
+            </div>
+            <p class="muted" style="margin:0 0 10px;font-size:12px;">Detected NetBird, WireGuard, Tailscale, ZeroTier, OpenVPN, and LAN addresses for this host.</p>
+            <div id="netEndpointsList" class="net-list"></div>
+          </div>
+
+          <div class="card">
             <h3>Web UI Account Security</h3>
             <div class="grid-3">
               <label class="field">

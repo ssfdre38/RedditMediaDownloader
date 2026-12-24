@@ -1,7 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -50,23 +48,14 @@ public sealed class WebUiHost : IAsyncDisposable
         _bridge.EventPublished += OnBridgeEvent;
     }
 
-    public IReadOnlyList<string> GetAccessibleUrls()
+    public IReadOnlyList<AccessibleWebEndpoint> GetAccessibleEndpoints()
     {
         var port = ActualPort > 0 ? ActualPort : _port;
-        var urls = new List<string> { $"http://localhost:{port}" };
-
-        if (_bindAddress is "0.0.0.0" or "*" or "::")
-        {
-            foreach (var ip in GetLanIpv4Addresses())
-                urls.Add($"http://{ip}:{port}");
-        }
-        else if (_bindAddress is not "127.0.0.1" and not "localhost")
-        {
-            urls.Add($"http://{_bindAddress}:{port}");
-        }
-
-        return urls;
+        return NetworkInterfaceDiscovery.BuildAccessibleEndpoints(_bindAddress, port);
     }
+
+    public IReadOnlyList<string> GetAccessibleUrls() =>
+        GetAccessibleEndpoints().Select(e => e.Url).ToList();
 
     public async Task StartAsync(string bindAddress, int port, bool quietLogging = true, CancellationToken ct = default)
     {
@@ -98,8 +87,12 @@ public sealed class WebUiHost : IAsyncDisposable
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
-            var ip = ResolveBindIp(_bindAddress);
-            kestrel.Listen(ip, _port);
+            var bindIps = NetworkInterfaceDiscovery.ResolveBindAddresses(_bindAddress);
+            if (_port == 0 && bindIps.Count > 1)
+                bindIps = [bindIps[0]];
+
+            foreach (var ip in bindIps)
+                kestrel.Listen(ip, _port);
         });
 
         var app = builder.Build();
@@ -686,9 +679,19 @@ public sealed class WebUiHost : IAsyncDisposable
                 webUiBindAddress = s.WebUiBindAddress,
                 webUiPort = s.WebUiPort,
                 webUiUsername = s.WebUiUsername,
-                accessibleUrls = GetAccessibleUrls()
+                accessibleUrls = GetAccessibleUrls(),
+                accessibleEndpoints = GetAccessibleEndpoints(),
+                discoveredInterfaces = NetworkInterfaceDiscovery.DiscoverEndpoints()
             }, JsonOptions);
         });
+
+        app.MapGet("/api/network/interfaces", () => Results.Json(new
+        {
+            bindAddress = _bindAddress,
+            port = ActualPort > 0 ? ActualPort : _port,
+            accessibleEndpoints = GetAccessibleEndpoints(),
+            discoveredInterfaces = NetworkInterfaceDiscovery.DiscoverEndpoints()
+        }, JsonOptions));
 
         app.MapPut("/api/settings", async (HttpContext ctx) =>
         {
@@ -873,48 +876,6 @@ public sealed class WebUiHost : IAsyncDisposable
         {
             return default;
         }
-    }
-
-    private static IPAddress ResolveBindIp(string bindAddress)
-    {
-        if (bindAddress is "0.0.0.0" or "*")
-            return IPAddress.Any;
-        if (bindAddress is "::" or "[::]")
-            return IPAddress.IPv6Any;
-        if (bindAddress.Equals("localhost", StringComparison.OrdinalIgnoreCase))
-            return IPAddress.Loopback;
-
-        return IPAddress.TryParse(bindAddress, out var parsed) ? parsed : IPAddress.Any;
-    }
-
-    private static IReadOnlyList<string> GetLanIpv4Addresses()
-    {
-        var results = new List<string>();
-        try
-        {
-            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
-            {
-                if (ni.OperationalStatus != OperationalStatus.Up ||
-                    ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
-                {
-                    continue;
-                }
-
-                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
-                {
-                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork &&
-                        !IPAddress.IsLoopback(ua.Address))
-                    {
-                        var str = ua.Address.ToString();
-                        if (!str.StartsWith("169.254.", StringComparison.Ordinal) && !results.Contains(str))
-                            results.Add(str);
-                    }
-                }
-            }
-        }
-        catch { }
-
-        return results;
     }
 
     // Request DTOs

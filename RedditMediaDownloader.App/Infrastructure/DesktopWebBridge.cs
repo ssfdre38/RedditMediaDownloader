@@ -17,7 +17,7 @@ public sealed class DesktopWebBridge : IWebAppBridge, IDisposable
     public event Action<WebBridgeEvent>? EventPublished;
 
     public string HostMode => "Desktop + Web UI";
-    public string AppVersion => "3.4.0";
+    public string AppVersion => "3.4.1";
 
     public DownloadHistoryStore HistoryStore => _vm.HistoryStore;
     public WatchlistStore WatchlistStore => _vm.WatchlistStore;

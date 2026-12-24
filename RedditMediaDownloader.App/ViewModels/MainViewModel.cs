@@ -246,7 +246,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         RestorePendingQueueIfEnabled();
         LibrarySummaryText = $"{_historyStore.Count:N0} saved in index — open Downloaded Library to browse";
 
-        AppendLog("Reddit Media Downloader v3.4.0 initialized.");
+        AppendLog("Reddit Media Downloader v3.4.1 initialized.");
         _ = Task.Run(() => MediaDownloaderService.SweepStaleStagingFiles());
         _ = RefreshFfmpegStatusAsync();
         if (IsSignedInUser)
@@ -859,12 +859,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _webHost = new WebUiHost(_webBridge);
             await _webHost.StartAsync(_settings.WebUiBindAddress, _settings.WebUiPort, quietLogging: true);
 
-            var urls = _webHost.GetAccessibleUrls();
+            var endpoints = _webHost.GetAccessibleEndpoints();
+            var localUrl = endpoints.FirstOrDefault(e => e.Kind == NetworkEndpointKind.Loopback)?.Url
+                ?? endpoints.FirstOrDefault()?.Url
+                ?? $"http://localhost:{_webHost.ActualPort}";
             IsWebUiRunning = true;
             WebUiBadgeText = $"Web: :{_webHost.ActualPort}";
-            WebUiPrimaryUrl = urls.FirstOrDefault();
-            WebUiTooltip = "Built-in Web UI running (click to open):\n" + string.Join("\n", urls);
-            AppendLog($"Built-in Web UI listening on {string.Join(" , ", urls)}");
+            WebUiPrimaryUrl = localUrl;
+            WebUiTooltip = "Built-in Web UI running (click to open):\n" +
+                string.Join("\n", endpoints.Select(e => $"• {e.Url}  [{e.ProviderLabel}: {e.InterfaceName}]"));
+            AppendLog($"Built-in Web UI listening ({_settings.WebUiBindAddress}): " +
+                string.Join(" , ", endpoints.Select(e => $"{e.Url} ({e.ProviderLabel})")));
         }
         catch (Exception ex)
         {

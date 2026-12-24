@@ -16,6 +16,7 @@ public static class Program
         string? setPassword = Environment.GetEnvironmentVariable("RMD_WEB_PASS");
         bool printSystemd = false;
         bool printLaunchd = false;
+        bool listInterfaces = false;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -26,8 +27,11 @@ public static class Program
                     PrintUsage();
                     return 0;
                 case "--version":
-                    Console.WriteLine("RedditMediaDownloader.Server v3.4.0");
+                    Console.WriteLine("RedditMediaDownloader.Server v3.4.1");
                     return 0;
+                case "--list-interfaces":
+                    listInterfaces = true;
+                    break;
                 case "--data-dir" when i + 1 < args.Length:
                     dataDir = args[++i];
                     break;
@@ -56,6 +60,12 @@ public static class Program
             }
         }
 
+        if (listInterfaces)
+        {
+            PrintInterfaces();
+            return 0;
+        }
+
         var resolvedDataDir = HeadlessAppBridge.ResolveDataDirectory(dataDir);
         if (printSystemd)
         {
@@ -69,7 +79,7 @@ public static class Program
             return 0;
         }
 
-        using var bridge = new HeadlessAppBridge(resolvedDataDir, outputDir, appVersion: "3.4.0");
+        using var bridge = new HeadlessAppBridge(resolvedDataDir, outputDir, appVersion: "3.4.1");
         var settings = bridge.GetSettings();
 
         var dirty = false;
@@ -106,14 +116,15 @@ public static class Program
         await host.StartAsync(settings.WebUiBindAddress, settings.WebUiPort, quietLogging: false);
 
         Console.WriteLine("==================================================================");
-        Console.WriteLine($" Reddit Media Downloader — Headless Server v3.4.0");
+        Console.WriteLine($" Reddit Media Downloader — Headless Server v3.4.1");
         Console.WriteLine($" Platform  : {RuntimeInformation.OSDescription.Trim()} ({RuntimeInformation.OSArchitecture})");
         Console.WriteLine($" Data Dir  : {bridge.DataDirectory}");
         Console.WriteLine($" Output Dir: {settings.OutputDirectory}");
+        Console.WriteLine($" Bind Mode : {settings.WebUiBindAddress} (port {host.ActualPort})");
         Console.WriteLine($" Library   : {bridge.HistoryStore.Count:N0} tracked file(s)");
-        Console.WriteLine(" Web UI URLs:");
-        foreach (var url in host.GetAccessibleUrls())
-            Console.WriteLine($"   -> {url}");
+        Console.WriteLine(" Reachable Web UI URLs:");
+        foreach (var ep in host.GetAccessibleEndpoints())
+            Console.WriteLine($"   -> {ep.Url,-30}  [{ep.ProviderLabel}: {ep.InterfaceName}]");
         if (!settings.HasWebUiCredentials)
             Console.WriteLine(" [!] First-run setup active: open the Web UI in your browser to create your username & password.");
         else
@@ -145,7 +156,9 @@ public static class Program
 
             Options:
               --port <port>              HTTP port to listen on (default: 8742 or settings.json)
-              --bind <address>           Bind IP (default: 0.0.0.0 for LAN, or 127.0.0.1 for localhost)
+              --bind <target>            Bind scope: 0.0.0.0, 127.0.0.1, vpn (NetBird/Tailscale/WG),
+                                         lan, lan+vpn, interface name (e.g. wt0 / tailscale0), or IP
+              --list-interfaces          List all detected VPN/Mesh, LAN & host network interfaces
               --data-dir <path>          Direct OS path for history.db, settings.json & watchlist.json
               --output-dir <path>        Direct OS path for downloaded media (e.g. /mnt/nas/reddit or N:\reddit)
               --set-user <username>      Set or reset Web UI login username (pair with --set-password)
@@ -158,6 +171,20 @@ public static class Program
             Environment variables:
               RMD_PORT, RMD_BIND, RMD_DATA_DIR, RMD_OUTPUT_DIR, RMD_WEB_USER, RMD_WEB_PASS
             """);
+    }
+
+    private static void PrintInterfaces()
+    {
+        var endpoints = NetworkInterfaceDiscovery.DiscoverEndpoints();
+        Console.WriteLine("Detected Network & VPN/Mesh Interfaces:");
+        if (endpoints.Count == 0)
+        {
+            Console.WriteLine("  (none detected)");
+            return;
+        }
+
+        foreach (var ep in endpoints)
+            Console.WriteLine($"  {ep.DisplayLabel,-54}  --bind {ep.BindToken}");
     }
 
     private static void PrintSystemdUnit(string dataDir, string? outputDir, string bind, int port)

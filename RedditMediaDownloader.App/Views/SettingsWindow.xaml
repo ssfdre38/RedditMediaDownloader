@@ -230,20 +230,34 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="10"/>
-                                <ColumnDefinition Width="110"/>
+                                <ColumnDefinition Width="100"/>
+                                <ColumnDefinition Width="6"/>
+                                <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
-                                <TextBlock Text="Listen Scope" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,0,0,3"/>
-                                <ComboBox x:Name="WebUiBindCombo">
-                                    <ComboBoxItem Content="LAN &amp; Localhost (0.0.0.0)" Tag="0.0.0.0"/>
-                                    <ComboBoxItem Content="This PC Only (127.0.0.1)" Tag="127.0.0.1"/>
-                                </ComboBox>
+                                <TextBlock Text="Listen Scope / VPN &amp; Mesh Interface" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,0,0,3"/>
+                                <ComboBox x:Name="WebUiBindCombo" SelectionChanged="WebUiBindOption_Changed"/>
                             </StackPanel>
                             <StackPanel Grid.Column="2">
                                 <TextBlock Text="HTTP Port" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" Margin="0,0,0,3"/>
-                                <TextBox x:Name="WebUiPortBox" HorizontalContentAlignment="Center"/>
+                                <TextBox x:Name="WebUiPortBox" HorizontalContentAlignment="Center" TextChanged="WebUiPortBox_TextChanged"/>
                             </StackPanel>
+                            <Button Grid.Column="4" Content="Refresh" Style="{StaticResource SecondaryButtonStyle}" Padding="9,6" FontSize="11" VerticalAlignment="Bottom" Click="RefreshWebInterfaces_Click" ToolTip="Re-scan active VPN, Mesh &amp; LAN adapters"/>
                         </Grid>
+
+                        <Border Background="{StaticResource BgCanvasBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="9,7" Margin="0,0,0,10">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Detected Reachable URLs (VPN / Mesh / LAN)" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,3"/>
+                                    <TextBlock x:Name="WebUiUrlsPreviewLabel" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="{StaticResource AccentHoverBrush}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <Button x:Name="CopyWebUrlBtn" Grid.Column="1" Content="Copy URL" Style="{StaticResource ChipButtonStyle}" VerticalAlignment="Top" Margin="8,0,0,0" Click="CopyPrimaryWebUrl_Click"/>
+                            </Grid>
+                        </Border>
 
                         <Grid Margin="0,0,0,6">
                             <Grid.ColumnDefinitions>

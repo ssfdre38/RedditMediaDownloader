@@ -6,9 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>RedditMediaDownloader.Server</AssemblyName>
-    <Version>3.4.0</Version>
-    <AssemblyVersion>3.4.0.0</AssemblyVersion>
-    <FileVersion>3.4.0.0</FileVersion>
+    <Version>3.4.1</Version>
+    <AssemblyVersion>3.4.1.0</AssemblyVersion>
+    <FileVersion>3.4.1.0</FileVersion>
     <Product>Reddit Media Downloader Headless Server</Product>
     <Authors>Daniel Elliott</Authors>
     <Description>Cross-platform headless Web UI &amp; downloader server for Windows, Linux, and macOS.</Description>

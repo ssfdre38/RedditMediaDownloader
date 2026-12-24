@@ -54,7 +54,8 @@ public partial class SettingsWindow : Window
         WebUiEnabledCheckBox.IsChecked = _workingCopy.WebUiEnabled;
         WebUiPortBox.Text = _workingCopy.WebUiPort.ToString();
         WebUiUsernameBox.Text = _workingCopy.WebUiUsername;
-        WebUiBindCombo.SelectedIndex = string.Equals(_workingCopy.WebUiBindAddress, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        PopulateWebUiBindOptions(_workingCopy.WebUiBindAddress);
+        UpdateWebUiUrlsPreview();
         WebUiAuthHintLabel.Text = _workingCopy.HasWebUiCredentials
             ? $"Login configured for '{_workingCopy.WebUiUsername}'. Enter a new password above only if you want to change it."
             : "No login set yet — enter a username & password here, or create them on first visit in your browser.";
@@ -308,9 +309,102 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private void PopulateWebUiBindOptions(string? selectedBind)
+    {
+        var endpoints = NetworkInterfaceDiscovery.DiscoverEndpoints();
+        var vpnCount = endpoints.Count(e => e.Kind == NetworkEndpointKind.VpnMesh);
+        var lanCount = endpoints.Count(e => e.Kind == NetworkEndpointKind.Lan);
+
+        WebUiBindCombo.Items.Clear();
+
+        void AddOption(string label, string tag) =>
+            WebUiBindCombo.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+
+        AddOption($"VPN / Mesh Only + Localhost ({vpnCount} VPN/Mesh active)", "vpn");
+        AddOption($"LAN + VPN / Mesh + Localhost ({lanCount} LAN, {vpnCount} VPN)", "lan+vpn");
+        AddOption("All Interfaces — VPN/Mesh + LAN + Localhost (0.0.0.0)", "0.0.0.0");
+        AddOption("This PC Only (127.0.0.1)", "127.0.0.1");
+
+        foreach (var ep in endpoints)
+        {
+            if (ep.Kind == NetworkEndpointKind.Loopback)
+                continue;
+            AddOption(ep.DisplayLabel, ep.BindToken);
+        }
+
+        var target = string.IsNullOrWhiteSpace(selectedBind) ? "0.0.0.0" : selectedBind.Trim();
+        foreach (ComboBoxItem item in WebUiBindCombo.Items)
+        {
+            if (string.Equals(item.Tag?.ToString(), target, StringComparison.OrdinalIgnoreCase))
+            {
+                WebUiBindCombo.SelectedItem = item;
+                return;
+            }
+        }
+
+        // Preserve any custom manual IP / interface name saved externally
+        AddOption($"Custom ({target})", target);
+        WebUiBindCombo.SelectedIndex = WebUiBindCombo.Items.Count - 1;
+    }
+
+    private string GetSelectedWebBindTag() =>
+        (WebUiBindCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? _workingCopy.WebUiBindAddress;
+
+    private int GetEnteredWebPort() =>
+        int.TryParse(WebUiPortBox?.Text.Trim(), out var p) && p is >= 1 and <= 65535 ? p : _workingCopy.WebUiPort;
+
+    private void UpdateWebUiUrlsPreview()
+    {
+        if (WebUiUrlsPreviewLabel is null)
+            return;
+
+        var bind = GetSelectedWebBindTag();
+        var port = GetEnteredWebPort();
+        var eps = NetworkInterfaceDiscovery.BuildAccessibleEndpoints(bind, port);
+
+        if (eps.Count == 0)
+        {
+            WebUiUrlsPreviewLabel.Text = $"http://localhost:{port}  [Localhost]";
+            return;
+        }
+
+        WebUiUrlsPreviewLabel.Text = string.Join(
+            Environment.NewLine,
+            eps.Select(e => $"{e.Url}   [{e.ProviderLabel}: {e.InterfaceName}]"));
+    }
+
+    private void WebUiBindOption_Changed(object sender, SelectionChangedEventArgs e) => UpdateWebUiUrlsPreview();
+    private void WebUiPortBox_TextChanged(object sender, TextChangedEventArgs e) => UpdateWebUiUrlsPreview();
+
+    private void RefreshWebInterfaces_Click(object sender, RoutedEventArgs e)
+    {
+        var current = GetSelectedWebBindTag();
+        PopulateWebUiBindOptions(current);
+        UpdateWebUiUrlsPreview();
+    }
+
+    private void CopyPrimaryWebUrl_Click(object sender, RoutedEventArgs e)
+    {
+        var eps = NetworkInterfaceDiscovery.BuildAccessibleEndpoints(GetSelectedWebBindTag(), GetEnteredWebPort());
+        var preferred = eps.FirstOrDefault(ep => ep.Kind == NetworkEndpointKind.VpnMesh)
+            ?? eps.FirstOrDefault(ep => ep.Kind == NetworkEndpointKind.Lan)
+            ?? eps.FirstOrDefault();
+
+        if (preferred is not null)
+        {
+            try
+            {
+                Clipboard.SetText(preferred.Url);
+                CopyWebUrlBtn.Content = "Copied!";
+                _ = Task.Delay(1400).ContinueWith(_ => Dispatcher.InvokeAsync(() => CopyWebUrlBtn.Content = "Copy URL"));
+            }
+            catch { }
+        }
+    }
+
     private void OpenWebUi_Click(object sender, RoutedEventArgs e)
     {
-        var port = int.TryParse(WebUiPortBox.Text.Trim(), out var p) && p is >= 1 and <= 65535 ? p : _workingCopy.WebUiPort;
+        var port = GetEnteredWebPort();
         try
         {
             Process.Start(new ProcessStartInfo($"http://localhost:{port}") { UseShellExecute = true });

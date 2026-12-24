@@ -689,7 +689,43 @@
     $('setHdUpgrade').checked = !!s.upgradeLowerResVisualDuplicates;
     $('setEmbedMp4').checked = !!s.embedMp4Metadata;
     $('setExternalResolvers').checked = !!s.enableExternalHostResolvers;
+    renderNetworkEndpoints(s.accessibleEndpoints || []);
   }
+
+  function renderNetworkEndpoints(endpoints) {
+    const wrap = $('netEndpointsList');
+    if (!wrap) return;
+    if (!endpoints || endpoints.length === 0) {
+      wrap.innerHTML = '<div class="muted" style="font-size:12px;">No network endpoints reported.</div>';
+      return;
+    }
+    wrap.innerHTML = '';
+    for (const ep of endpoints) {
+      const row = document.createElement('div');
+      row.className = 'net-row';
+      row.innerHTML = `
+        <span class="net-tag net-${escapeHtml(ep.kind)}">${escapeHtml(ep.providerLabel)}</span>
+        <span class="net-url">${escapeHtml(ep.url)}</span>
+        <span class="muted" style="font-size:11.5px;margin-right:auto;">${escapeHtml(ep.interfaceName)}</span>
+        <button class="btn btn-secondary btn-sm copy-net-btn" type="button">Copy</button>
+      `;
+      row.querySelector('.copy-net-btn').addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(ep.url);
+          showToast(`Copied ${ep.url}`);
+        } catch {
+          showToast(ep.url);
+        }
+      });
+      wrap.appendChild(row);
+    }
+  }
+
+  $('refreshNetBtn').addEventListener('click', async () => {
+    const data = await api('/api/network/interfaces');
+    renderNetworkEndpoints(data.accessibleEndpoints || []);
+    showToast('Refreshed VPN & LAN interfaces');
+  });
 
   $('saveSettingsBtn').addEventListener('click', async () => {
     try {
