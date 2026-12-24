@@ -18,10 +18,46 @@ public sealed class MediaDownloaderService : IDisposable
         "audio"
     ];
 
+    private const int DestLockStripeCount = 64;
     private readonly HttpClient _http;
     private readonly DownloadHistoryStore _history;
     private readonly IImageProcessor? _imageProcessor;
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _destLocks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim[] _destLockStripes = CreateLockStripes();
+
+    private static SemaphoreSlim[] CreateLockStripes()
+    {
+        var stripes = new SemaphoreSlim[DestLockStripeCount];
+        for (var i = 0; i < DestLockStripeCount; i++)
+            stripes[i] = new SemaphoreSlim(1, 1);
+        return stripes;
+    }
+
+    public static int SweepStaleStagingFiles(TimeSpan? maxAge = null)
+    {
+        var stageDir = Path.Combine(Path.GetTempPath(), "RedditMediaDownloader", "stage");
+        if (!Directory.Exists(stageDir))
+            return 0;
+
+        var cutoff = DateTime.UtcNow - (maxAge ?? TimeSpan.FromHours(24));
+        var deleted = 0;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(stageDir))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoff)
+                    {
+                        File.Delete(file);
+                        deleted++;
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return deleted;
+    }
 
     public MediaDownloaderService(DownloadHistoryStore history, IImageProcessor? imageProcessor = null)
     {
@@ -857,7 +893,8 @@ public sealed class MediaDownloaderService : IDisposable
             Directory.CreateDirectory(dir);
 
         var lockKey = Path.GetFullPath(destPath);
-        var gate = _destLocks.GetOrAdd(lockKey, _ => new SemaphoreSlim(1, 1));
+        var stripeIndex = (StringComparer.OrdinalIgnoreCase.GetHashCode(lockKey) & int.MaxValue) % DestLockStripeCount;
+        var gate = _destLockStripes[stripeIndex];
         await gate.WaitAsync(ct);
         try
         {
@@ -1014,5 +1051,7 @@ public sealed class MediaDownloaderService : IDisposable
     public void Dispose()
     {
         _http.Dispose();
+        foreach (var stripe in _destLockStripes)
+            stripe.Dispose();
     }
 }

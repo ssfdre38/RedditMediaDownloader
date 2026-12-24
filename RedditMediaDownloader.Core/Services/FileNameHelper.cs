@@ -521,4 +521,52 @@ public static partial class FileNameHelper
         if (bytesPerSec < 1) return "0 B/s";
         return $"{FormatBytes((long)bytesPerSec)}/s";
     }
+
+    /// <summary>
+    /// Recursively removes empty subdirectories underneath <paramref name="rootDirectory"/>
+    /// (bottom-up), never deleting <paramref name="rootDirectory"/> itself.
+    /// </summary>
+    public static int DeleteEmptySubfolders(string rootDirectory, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory))
+            return 0;
+
+        var removed = 0;
+        DeleteEmptySubfoldersRecursive(rootDirectory, isRoot: true, ref removed, ct);
+        return removed;
+    }
+
+    private static void DeleteEmptySubfoldersRecursive(string dir, bool isRoot, ref int removed, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        string[] subDirs;
+        try
+        {
+            subDirs = Directory.GetDirectories(dir);
+        }
+        catch
+        {
+            return;
+        }
+
+        foreach (var sub in subDirs)
+            DeleteEmptySubfoldersRecursive(sub, isRoot: false, ref removed, ct);
+
+        if (isRoot)
+            return;
+
+        try
+        {
+            if (!Directory.EnumerateFileSystemEntries(dir).Any())
+            {
+                Directory.Delete(dir, recursive: false);
+                removed++;
+            }
+        }
+        catch
+        {
+            // Ignore locked or inaccessible directories
+        }
+    }
 }

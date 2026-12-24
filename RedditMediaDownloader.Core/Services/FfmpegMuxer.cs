@@ -110,7 +110,7 @@ public static class FfmpegMuxer
         {
             FileName = ffmpegPath,
             UseShellExecute = false,
-            RedirectStandardOutput = true,
+            RedirectStandardOutput = false,
             RedirectStandardError = true,
             CreateNoWindow = true
         };
@@ -144,7 +144,7 @@ public static class FfmpegMuxer
         {
             FileName = ffmpegPath,
             UseShellExecute = false,
-            RedirectStandardOutput = true,
+            RedirectStandardOutput = false,
             RedirectStandardError = true,
             CreateNoWindow = true
         };
@@ -177,7 +177,7 @@ public static class FfmpegMuxer
             {
                 FileName = ffmpegPath,
                 UseShellExecute = false,
-                RedirectStandardOutput = true,
+                RedirectStandardOutput = false,
                 RedirectStandardError = true,
                 CreateNoWindow = true
             };
@@ -216,7 +216,7 @@ public static class FfmpegMuxer
         {
             FileName = ffmpegPath,
             UseShellExecute = false,
-            RedirectStandardOutput = true,
+            RedirectStandardOutput = false,
             RedirectStandardError = true,
             CreateNoWindow = true
         };

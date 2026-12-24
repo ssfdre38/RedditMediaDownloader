@@ -35,6 +35,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly ThumbnailLoader _thumbnailLoader = new();
     private readonly Dictionary<string, MediaItemViewModel> _itemLookup = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<MediaItemViewModel> _archivedFailedItems = [];
+    private readonly Queue<MediaItemViewModel> _hydratedThumbRing = new();
+    private const int MaxHydratedThumbnails = 450;
     private readonly DispatcherTimer _autoSyncTimer;
     private readonly DispatcherTimer _queueSearchDebounce;
     private readonly DispatcherTimer _librarySearchDebounce;
@@ -235,7 +237,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         RestorePendingQueueIfEnabled();
         LibrarySummaryText = $"{_historyStore.Count:N0} saved in index — open Downloaded Library to browse";
 
-        AppendLog("Reddit Media Downloader v3.1.3 initialized.");
+        AppendLog("Reddit Media Downloader v3.2.0 initialized.");
+        _ = Task.Run(() => MediaDownloaderService.SweepStaleStagingFiles());
         _ = RefreshFfmpegStatusAsync();
         if (IsSignedInUser)
             _ = RefreshPersonalListsAsync();
@@ -721,7 +724,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         LibraryView.Cast<MediaItemViewModel>().ToList();
 
     public void RequestRowThumbnail(MediaItemViewModel vm) =>
-        _ = vm.EnsureThumbnailLoadedAsync(_thumbnailLoader, _settings.UserAgent);
+        _ = vm.EnsureThumbnailLoadedAsync(_thumbnailLoader, _settings.UserAgent, TrackHydratedThumbnail);
+
+    private void TrackHydratedThumbnail(MediaItemViewModel vm)
+    {
+        _hydratedThumbRing.Enqueue(vm);
+        while (_hydratedThumbRing.Count > MaxHydratedThumbnails)
+        {
+            var oldest = _hydratedThumbRing.Dequeue();
+            if (!ReferenceEquals(oldest, vm))
+                oldest.ReleaseThumbnail();
+        }
+    }
 
     public void SaveWindowGeometry(double width, double height, double left, double top, bool maximized)
     {
@@ -1022,10 +1036,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         AppendLog(StatusMessage);
     }
 
-    public async Task SyncWatchlistAsync(bool isScheduled = false)
+    public async Task SyncWatchlistAsync(bool isScheduled = false, string? singleEntryId = null)
     {
         var entries = _watchlistStore.Load();
-        var enabled = entries.Where(e => e.Enabled).ToList();
+        var enabled = !string.IsNullOrWhiteSpace(singleEntryId)
+            ? entries.Where(e => string.Equals(e.Id, singleEntryId, StringComparison.OrdinalIgnoreCase)).ToList()
+            : entries.Where(e => e.Enabled).ToList();
         if (enabled.Count == 0)
         {
             if (!isScheduled) StatusMessage = "No enabled Watchlist items to sync.";
@@ -2068,6 +2084,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _activeCts?.Dispose();
         _redditClient.Dispose();
         _downloader.Dispose();
+        _historyStore.Dispose();
         _thumbnailLoader.Dispose();
     }
 }

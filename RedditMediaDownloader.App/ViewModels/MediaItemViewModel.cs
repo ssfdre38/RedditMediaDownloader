@@ -195,7 +195,14 @@ public sealed class MediaItemViewModel : ObservableObject
         IsSelected = true;
     }
 
-    public async Task EnsureThumbnailLoadedAsync(ThumbnailLoader loader, string userAgent)
+    public void ReleaseThumbnail()
+    {
+        _thumbnailLoadRequested = false;
+        if (_thumbnail is not null)
+            Thumbnail = null;
+    }
+
+    public async Task EnsureThumbnailLoadedAsync(ThumbnailLoader loader, string userAgent, Action<MediaItemViewModel>? onHydrated = null)
     {
         if (_thumbnailLoadRequested)
             return;
@@ -211,9 +218,11 @@ public sealed class MediaItemViewModel : ObservableObject
                 var localBmp = await loader.LoadLocalAsync(LocalFilePath);
                 if (localBmp is not null)
                 {
-                    Application.Current?.Dispatcher.InvokeAsync(
-                        () => Thumbnail = localBmp,
-                        DispatcherPriority.Background);
+                    _ = Application.Current?.Dispatcher.InvokeAsync(() =>
+                    {
+                        Thumbnail = localBmp;
+                        onHydrated?.Invoke(this);
+                    }, DispatcherPriority.Background);
                     return;
                 }
             }
@@ -226,53 +235,70 @@ public sealed class MediaItemViewModel : ObservableObject
         var img = await loader.LoadAsync(Item.ThumbnailUrl, userAgent);
         if (img is not null)
         {
-            Application.Current?.Dispatcher.InvokeAsync(
-                () => Thumbnail = img,
-                DispatcherPriority.Background);
+            _ = Application.Current?.Dispatcher.InvokeAsync(() =>
+            {
+                Thumbnail = img;
+                onHydrated?.Invoke(this);
+            }, DispatcherPriority.Background);
         }
     }
 
     public void OpenFile()
     {
-        if (string.IsNullOrWhiteSpace(LocalFilePath) || !File.Exists(LocalFilePath))
+        var path = LocalFilePath;
+        if (string.IsNullOrWhiteSpace(path))
             return;
 
-        WindowsMediaOpener.OpenMediaFile(LocalFilePath, Item.Kind, _preferWindowsPhotos());
+        var kind = Item.Kind;
+        var preferPhotos = _preferWindowsPhotos();
+        _ = Task.Run(() => WindowsMediaOpener.OpenMediaFile(path, kind, preferPhotos));
     }
 
     public void OpenInWindowsPhotos()
     {
-        if (string.IsNullOrWhiteSpace(LocalFilePath) || !File.Exists(LocalFilePath))
+        var path = LocalFilePath;
+        if (string.IsNullOrWhiteSpace(path))
             return;
 
-        if (!WindowsMediaOpener.TryOpenInWindowsPhotos(LocalFilePath))
-            WindowsMediaOpener.OpenWithSystemDefault(LocalFilePath);
+        _ = Task.Run(() =>
+        {
+            if (!WindowsMediaOpener.TryOpenInWindowsPhotos(path))
+                WindowsMediaOpener.OpenWithSystemDefault(path);
+        });
     }
 
     public void OpenWithSystemDefault()
     {
-        if (string.IsNullOrWhiteSpace(LocalFilePath) || !File.Exists(LocalFilePath))
+        var path = LocalFilePath;
+        if (string.IsNullOrWhiteSpace(path))
             return;
 
-        WindowsMediaOpener.OpenWithSystemDefault(LocalFilePath);
+        _ = Task.Run(() => WindowsMediaOpener.OpenWithSystemDefault(path));
     }
 
     public void RevealInExplorer()
     {
-        if (string.IsNullOrWhiteSpace(LocalFilePath) || !File.Exists(LocalFilePath))
+        var path = LocalFilePath;
+        if (string.IsNullOrWhiteSpace(path))
             return;
 
-        try
+        _ = Task.Run(() =>
         {
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{LocalFilePath}\"")
+            if (!File.Exists(path))
+                return;
+
+            try
             {
-                UseShellExecute = true
-            });
-        }
-        catch
-        {
-            // Ignore explorer error
-        }
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
+                {
+                    UseShellExecute = true
+                });
+            }
+            catch
+            {
+                // Ignore explorer error
+            }
+        });
     }
 
     public void OpenPostInBrowser()

@@ -103,7 +103,7 @@ public partial class MainWindow : Window
         _viewModel.RefreshWatchlistCount();
 
         if (result == true && dialog.SyncRequested && !_viewModel.IsBusy)
-            _ = _viewModel.SyncWatchlistAsync();
+            _ = _viewModel.SyncWatchlistAsync(isScheduled: false, singleEntryId: dialog.SingleSyncEntryId);
     }
 
     private void OpenQuickPreviewFor(IReadOnlyList<MediaItemViewModel> snapshot, MediaItemViewModel? item)

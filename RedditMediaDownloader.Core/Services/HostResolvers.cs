@@ -346,21 +346,32 @@ public sealed partial class RedGifsHostResolver : IMediaHostResolver
             return [];
 
         var id = match.Groups["id"].Value.ToLowerInvariant();
-        var token = await GetGuestTokenAsync(http, userAgent, ct);
-        if (string.IsNullOrWhiteSpace(token))
-            return [];
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var token = await GetGuestTokenAsync(http, userAgent, forceRefresh: attempt > 0, ct);
+            if (string.IsNullOrWhiteSpace(token))
+                return [];
 
-        using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.redgifs.com/v2/gifs/{Uri.EscapeDataString(id)}");
-        req.Headers.TryAddWithoutValidation("User-Agent", userAgent);
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.redgifs.com/v2/gifs/{Uri.EscapeDataString(id)}");
+            req.Headers.TryAddWithoutValidation("User-Agent", userAgent);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-        using var resp = await http.SendAsync(req, ct);
-        if (!resp.IsSuccessStatusCode)
-            return [];
+            using var resp = await http.SendAsync(req, ct);
+            if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
+            {
+                InvalidateGuestToken();
+                continue;
+            }
 
-        var json = await resp.Content.ReadAsStringAsync(ct);
-        var item = ParseRedGifsJson(json, context);
-        return item is null ? [] : [item];
+            if (!resp.IsSuccessStatusCode)
+                return [];
+
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            var item = ParseRedGifsJson(json, context);
+            return item is null ? [] : [item];
+        }
+
+        return [];
     }
 
     public static MediaItem? ParseRedGifsJson(string json, ExtractedPostContext context)
@@ -411,15 +422,21 @@ public sealed partial class RedGifsHostResolver : IMediaHostResolver
         };
     }
 
-    private static async Task<string?> GetGuestTokenAsync(HttpClient http, string userAgent, CancellationToken ct)
+    private static void InvalidateGuestToken()
     {
-        if (!string.IsNullOrWhiteSpace(_cachedGuestToken) && DateTimeOffset.UtcNow < _tokenExpiresUtc)
+        _cachedGuestToken = null;
+        _tokenExpiresUtc = DateTimeOffset.MinValue;
+    }
+
+    private static async Task<string?> GetGuestTokenAsync(HttpClient http, string userAgent, bool forceRefresh, CancellationToken ct)
+    {
+        if (!forceRefresh && !string.IsNullOrWhiteSpace(_cachedGuestToken) && DateTimeOffset.UtcNow < _tokenExpiresUtc)
             return _cachedGuestToken;
 
         await TokenLock.WaitAsync(ct);
         try
         {
-            if (!string.IsNullOrWhiteSpace(_cachedGuestToken) && DateTimeOffset.UtcNow < _tokenExpiresUtc)
+            if (!forceRefresh && !string.IsNullOrWhiteSpace(_cachedGuestToken) && DateTimeOffset.UtcNow < _tokenExpiresUtc)
                 return _cachedGuestToken;
 
             using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.redgifs.com/v2/auth/temporary");

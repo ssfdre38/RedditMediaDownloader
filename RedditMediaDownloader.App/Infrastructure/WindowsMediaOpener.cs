@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -9,6 +10,8 @@ namespace RedditMediaDownloader.App.Infrastructure;
 public static class WindowsMediaOpener
 {
     public const string WindowsPhotosAumid = "Microsoft.Windows.Photos_8wekyb3d8bbwe!App";
+
+    private static readonly ConcurrentDictionary<string, string?> ProgIdCache = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly HashSet<string> ImageAndGifExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -90,10 +93,18 @@ public static class WindowsMediaOpener
 
     private static string? FindWindowsPhotosProgId(string? extension)
     {
+        var cacheKey = string.IsNullOrWhiteSpace(extension)
+            ? "*"
+            : extension.StartsWith('.') ? extension : "." + extension;
+
+        return ProgIdCache.GetOrAdd(cacheKey, ResolveWindowsPhotosProgIdUncached);
+    }
+
+    private static string? ResolveWindowsPhotosProgIdUncached(string extKey)
+    {
         // 1. Prefer the exact ProgId registered under OpenWithProgids for this file extension
-        if (!string.IsNullOrWhiteSpace(extension))
+        if (extKey != "*")
         {
-            var extKey = extension.StartsWith('.') ? extension : "." + extension;
             var fromHkcu = FindPhotosProgIdInOpenWith(Registry.CurrentUser, $@"Software\Classes\{extKey}\OpenWithProgids");
             if (!string.IsNullOrWhiteSpace(fromHkcu))
                 return fromHkcu;

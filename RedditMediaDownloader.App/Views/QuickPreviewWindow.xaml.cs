@@ -26,6 +26,10 @@ public partial class QuickPreviewWindow : Window
 
     private int _currentIndex;
     private CancellationTokenSource? _loadCts;
+    private CancellationTokenSource? _prefetchCts;
+    private int _prefetchedIndex = -1;
+    private BitmapImage? _prefetchedBitmap;
+    private long? _prefetchedFileSize;
 
     // Video & Animated GIF state
     private bool _isVideoActive;
@@ -78,6 +82,10 @@ public partial class QuickPreviewWindow : Window
         Closed += (_, _) =>
         {
             _loadCts?.Cancel();
+            _loadCts?.Dispose();
+            _prefetchCts?.Cancel();
+            _prefetchCts?.Dispose();
+            _prefetchedBitmap = null;
             _slideshowTimer.Stop();
             _toastTimer.Stop();
             StopAllPlayback();
@@ -92,9 +100,11 @@ public partial class QuickPreviewWindow : Window
     private async Task ShowCurrentAsync()
     {
         _loadCts?.Cancel();
+        _loadCts?.Dispose();
         _loadCts = new CancellationTokenSource();
         var ct = _loadCts.Token;
 
+        var wasVideo = _isVideoActive;
         StopAllPlayback();
         ResetViewportTransform(showToast: false);
 
@@ -115,40 +125,80 @@ public partial class QuickPreviewWindow : Window
         OpenPhotosBtn.IsEnabled = vm.CanOpenFile;
         RevealBtn.IsEnabled = vm.CanOpenFile;
 
-        PreviewImage.Source = null;
+        if (wasVideo)
+            PreviewImage.Source = null;
         ImageContainer.Visibility = Visibility.Visible;
         NoticeBanner.Visibility = Visibility.Collapsed;
 
         UpdateInfoHud(vm, null, null);
         BuildGalleryFilmstrip(vm);
 
-        // 1. Local file on disk
-        if (vm.CanOpenFile && !string.IsNullOrWhiteSpace(vm.LocalFilePath) && File.Exists(vm.LocalFilePath))
+        // 0. Instant hit if the next-slide prefetcher already decoded this slide!
+        if (_prefetchedIndex == _currentIndex && _prefetchedBitmap is not null)
         {
-            var ext = Path.GetExtension(vm.LocalFilePath).ToLowerInvariant();
-            if (ext is ".mp4" or ".webm" or ".mov")
-            {
-                StartLocalVideo(vm.LocalFilePath);
-                return;
-            }
+            var preBmp = _prefetchedBitmap;
+            var preSize = _prefetchedFileSize;
+            _prefetchedIndex = -1;
+            _prefetchedBitmap = null;
+            _prefetchedFileSize = null;
 
-            if (ext == ".gif")
-            {
-                var gifBytes = await Task.Run(() => ReadFileBytesShared(vm.LocalFilePath), ct);
-                await LoadAndPlayGifBytesAsync(gifBytes, vm, ct);
-                RestartSlideshowTimerIfActive();
-                return;
-            }
+            PreviewImage.Source = preBmp;
+            UpdateInfoHud(vm, preBmp.PixelWidth, preBmp.PixelHeight, fileSizeBytes: preSize);
+            RestartSlideshowTimerIfActive();
+            StartPrefetchNextSlide();
+            return;
+        }
 
-            if (ext is ".jpg" or ".jpeg" or ".png" or ".bmp" or ".webp")
+        // 1. Local file on disk (checked off the UI thread so NAS shares never stall arrow-key navigation!)
+        if (vm.CanOpenFile && !string.IsNullOrWhiteSpace(vm.LocalFilePath))
+        {
+            var localPath = vm.LocalFilePath;
+            var fileProbe = await Task.Run(() =>
             {
-                var bmp = await LoadLocalBitmapAsync(vm.LocalFilePath);
-                if (!ct.IsCancellationRequested && bmp is not null)
+                try
                 {
-                    PreviewImage.Source = bmp;
-                    UpdateInfoHud(vm, bmp.PixelWidth, bmp.PixelHeight);
-                    RestartSlideshowTimerIfActive();
+                    var fi = new FileInfo(localPath);
+                    return fi.Exists ? (Exists: true, Size: (long?)fi.Length) : (Exists: false, Size: (long?)null);
+                }
+                catch
+                {
+                    return (Exists: false, Size: (long?)null);
+                }
+            }, ct);
+
+            if (ct.IsCancellationRequested)
+                return;
+
+            if (fileProbe.Exists)
+            {
+                var ext = Path.GetExtension(localPath).ToLowerInvariant();
+                if (ext is ".mp4" or ".webm" or ".mov")
+                {
+                    UpdateInfoHud(vm, null, null, fileSizeBytes: fileProbe.Size);
+                    StartLocalVideo(localPath);
                     return;
+                }
+
+                if (ext == ".gif")
+                {
+                    var gifBytes = await Task.Run(() => ReadFileBytesShared(localPath), ct);
+                    await LoadAndPlayGifBytesAsync(gifBytes, vm, ct, fileProbe.Size);
+                    RestartSlideshowTimerIfActive();
+                    StartPrefetchNextSlide();
+                    return;
+                }
+
+                if (ext is ".jpg" or ".jpeg" or ".png" or ".bmp" or ".webp")
+                {
+                    var bmp = await LoadLocalBitmapAsync(localPath);
+                    if (!ct.IsCancellationRequested && bmp is not null)
+                    {
+                        PreviewImage.Source = bmp;
+                        UpdateInfoHud(vm, bmp.PixelWidth, bmp.PixelHeight, fileSizeBytes: fileProbe.Size);
+                        RestartSlideshowTimerIfActive();
+                        StartPrefetchNextSlide();
+                        return;
+                    }
                 }
             }
         }
@@ -161,6 +211,7 @@ public partial class QuickPreviewWindow : Window
         if (!string.IsNullOrWhiteSpace(remoteUrl) &&
             !remoteUrl.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
         {
+            PreviewImage.Source = null;
             NoticeTitle.Text = "Loading preview...";
             NoticeSubtitle.Text = vm.Item.SourceHost;
             NoticeBanner.Visibility = Visibility.Visible;
@@ -173,6 +224,7 @@ public partial class QuickPreviewWindow : Window
                     NoticeBanner.Visibility = Visibility.Collapsed;
                     await LoadAndPlayGifBytesAsync(bytes, vm, ct);
                     RestartSlideshowTimerIfActive();
+                    StartPrefetchNextSlide();
                     return;
                 }
 
@@ -183,6 +235,7 @@ public partial class QuickPreviewWindow : Window
                     PreviewImage.Source = bmp;
                     UpdateInfoHud(vm, bmp.PixelWidth, bmp.PixelHeight);
                     RestartSlideshowTimerIfActive();
+                    StartPrefetchNextSlide();
                     return;
                 }
             }
@@ -190,6 +243,7 @@ public partial class QuickPreviewWindow : Window
 
         if (!ct.IsCancellationRequested)
         {
+            PreviewImage.Source = null;
             NoticeTitle.Text = vm.Kind == MediaKind.Video ? "Video Not Downloaded Yet" : "Preview Unavailable";
             NoticeSubtitle.Text = "Download the file to play inline, or click Post to view it in your browser.";
             NoticeBanner.Visibility = Visibility.Visible;
@@ -197,7 +251,51 @@ public partial class QuickPreviewWindow : Window
         }
     }
 
-    private async Task LoadAndPlayGifBytesAsync(byte[] gifBytes, MediaItemViewModel vm, CancellationToken ct)
+    private void StartPrefetchNextSlide()
+    {
+        var nextIdx = _currentIndex + 1;
+        if (nextIdx >= _items.Count || nextIdx == _prefetchedIndex)
+            return;
+
+        var nextVm = _items[nextIdx];
+        if (!nextVm.CanOpenFile || string.IsNullOrWhiteSpace(nextVm.LocalFilePath))
+            return;
+
+        var ext = Path.GetExtension(nextVm.LocalFilePath).ToLowerInvariant();
+        if (ext is not (".jpg" or ".jpeg" or ".png" or ".bmp" or ".webp"))
+            return;
+
+        _prefetchCts?.Cancel();
+        _prefetchCts?.Dispose();
+        _prefetchCts = new CancellationTokenSource();
+        var ct = _prefetchCts.Token;
+        var path = nextVm.LocalFilePath;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (ct.IsCancellationRequested) return;
+                var fi = new FileInfo(path);
+                if (!fi.Exists) return;
+                var bmp = DecodeStaticBitmapSync(ReadFileBytesShared(path));
+                if (ct.IsCancellationRequested || bmp is null) return;
+                var len = fi.Length;
+                Dispatcher.InvokeAsync(() =>
+                {
+                    if (!ct.IsCancellationRequested && _currentIndex + 1 == nextIdx)
+                    {
+                        _prefetchedIndex = nextIdx;
+                        _prefetchedBitmap = bmp;
+                        _prefetchedFileSize = len;
+                    }
+                }, DispatcherPriority.Background);
+            }
+            catch { }
+        }, ct);
+    }
+
+    private async Task LoadAndPlayGifBytesAsync(byte[] gifBytes, MediaItemViewModel vm, CancellationToken ct, long? fileSizeBytes = null)
     {
         var decoded = await GifAnimator.DecodeAsync(gifBytes, ct);
         if (ct.IsCancellationRequested)
@@ -209,12 +307,12 @@ public partial class QuickPreviewWindow : Window
             if (!ct.IsCancellationRequested && fallback is not null)
             {
                 PreviewImage.Source = fallback;
-                UpdateInfoHud(vm, fallback.PixelWidth, fallback.PixelHeight);
+                UpdateInfoHud(vm, fallback.PixelWidth, fallback.PixelHeight, fileSizeBytes: fileSizeBytes);
             }
             return;
         }
 
-        UpdateInfoHud(vm, decoded.Width, decoded.Height, decoded.Frames.Count);
+        UpdateInfoHud(vm, decoded.Width, decoded.Height, decoded.Frames.Count, fileSizeBytes);
 
         if (decoded.Frames.Count == 1)
         {
@@ -575,7 +673,7 @@ public partial class QuickPreviewWindow : Window
 
     private void InfoHud_Click(object sender, RoutedEventArgs e) => ToggleInfoHud();
 
-    private void UpdateInfoHud(MediaItemViewModel vm, int? pixelW, int? pixelH, int? gifFrames = null)
+    private void UpdateInfoHud(MediaItemViewModel vm, int? pixelW, int? pixelH, int? gifFrames = null, long? fileSizeBytes = null)
     {
         var lines = new List<string>
         {
@@ -601,14 +699,10 @@ public partial class QuickPreviewWindow : Window
         if (vm.Item.CreatedUtc > DateTimeOffset.UnixEpoch)
             lines.Add($"Posted: {vm.Item.CreatedUtc.ToLocalTime():g}");
 
-        if (vm.CanOpenFile && !string.IsNullOrWhiteSpace(vm.LocalFilePath) && File.Exists(vm.LocalFilePath))
+        if (vm.CanOpenFile && !string.IsNullOrWhiteSpace(vm.LocalFilePath))
         {
-            try
-            {
-                var size = new FileInfo(vm.LocalFilePath).Length;
-                lines.Add($"File Size: {FileNameHelper.FormatBytes(size)}");
-            }
-            catch { }
+            if (fileSizeBytes is > 0)
+                lines.Add($"File Size: {FileNameHelper.FormatBytes(fileSizeBytes.Value)}");
             lines.Add($"Saved: {vm.LocalFilePath}");
         }
         else

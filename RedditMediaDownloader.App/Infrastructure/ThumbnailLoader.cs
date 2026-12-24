@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -7,13 +6,71 @@ using System.Windows.Media.Imaging;
 
 namespace RedditMediaDownloader.App.Infrastructure;
 
+internal sealed class LruImageCache(int capacity)
+{
+    private readonly Lock _sync = new();
+    private readonly int _capacity = Math.Max(32, capacity);
+    private readonly Dictionary<string, LinkedListNode<(string Key, ImageSource? Value)>> _map = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<(string Key, ImageSource? Value)> _order = new();
+
+    public bool TryGet(string key, out ImageSource? value)
+    {
+        lock (_sync)
+        {
+            if (_map.TryGetValue(key, out var node))
+            {
+                _order.Remove(node);
+                _order.AddFirst(node);
+                value = node.Value.Value;
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
+    }
+
+    public void Put(string key, ImageSource? value)
+    {
+        lock (_sync)
+        {
+            if (_map.TryGetValue(key, out var existing))
+            {
+                _order.Remove(existing);
+                existing.Value = (key, value);
+                _order.AddFirst(existing);
+                return;
+            }
+
+            if (_map.Count >= _capacity && _order.Last is { } oldest)
+            {
+                _order.RemoveLast();
+                _map.Remove(oldest.Value.Key);
+            }
+
+            var node = new LinkedListNode<(string, ImageSource?)>((key, value));
+            _order.AddFirst(node);
+            _map[key] = node;
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_sync)
+        {
+            _map.Clear();
+            _order.Clear();
+        }
+    }
+}
+
 public sealed class ThumbnailLoader : IDisposable
 {
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _gate = new(4, 4);
     private readonly SemaphoreSlim _localGate = new(3, 3);
-    private readonly ConcurrentDictionary<string, ImageSource?> _cache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, ImageSource?> _localCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LruImageCache _cache = new(400);
+    private readonly LruImageCache _localCache = new(400);
 
     public ThumbnailLoader()
     {
@@ -33,13 +90,13 @@ public sealed class ThumbnailLoader : IDisposable
         if (string.IsNullOrWhiteSpace(path))
             return null;
 
-        if (_localCache.TryGetValue(path, out var cached))
+        if (_localCache.TryGet(path, out var cached))
             return cached;
 
         await _localGate.WaitAsync(ct);
         try
         {
-            if (_localCache.TryGetValue(path, out cached))
+            if (_localCache.TryGet(path, out cached))
                 return cached;
 
             var bmp = await Task.Run<ImageSource?>(() =>
@@ -65,10 +122,7 @@ public sealed class ThumbnailLoader : IDisposable
                 }
             }, ct);
 
-            if (_localCache.Count > 350)
-                _localCache.Clear();
-
-            _localCache[path] = bmp;
+            _localCache.Put(path, bmp);
             return bmp;
         }
         catch
@@ -86,50 +140,56 @@ public sealed class ThumbnailLoader : IDisposable
         if (string.IsNullOrWhiteSpace(url))
             return null;
 
-        if (_cache.TryGetValue(url, out var cached))
+        if (_cache.TryGet(url, out var cached))
             return cached;
 
         await _gate.WaitAsync(ct);
         try
         {
-            if (_cache.TryGetValue(url, out cached))
+            if (_cache.TryGet(url, out cached))
                 return cached;
 
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             var ua = string.IsNullOrWhiteSpace(userAgent)
-                ? "windows:RedditMediaDownloader:v1.0.0 (by /u/dotnet_desktop_app)"
+                ? "windows:RedditMediaDownloader:v3.2.0 (by /u/dotnet_desktop_app)"
                 : userAgent.Trim();
             req.Headers.TryAddWithoutValidation("User-Agent", ua);
 
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
             if (!resp.IsSuccessStatusCode)
             {
-                _cache[url] = null;
+                _cache.Put(url, null);
                 return null;
             }
 
             var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
             if (bytes.Length == 0 || bytes.Length > 8 * 1024 * 1024)
             {
-                _cache[url] = null;
+                _cache.Put(url, null);
                 return null;
             }
 
-            var bmp = new BitmapImage();
-            using (var ms = new MemoryStream(bytes))
+            var bmp = await Task.Run<ImageSource?>(() =>
             {
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.DecodePixelWidth = 104;
-                bmp.StreamSource = ms;
-                bmp.EndInit();
-            }
-            bmp.Freeze();
+                try
+                {
+                    var img = new BitmapImage();
+                    using var ms = new MemoryStream(bytes);
+                    img.BeginInit();
+                    img.CacheOption = BitmapCacheOption.OnLoad;
+                    img.DecodePixelWidth = 104;
+                    img.StreamSource = ms;
+                    img.EndInit();
+                    img.Freeze();
+                    return img;
+                }
+                catch
+                {
+                    return null;
+                }
+            }, ct);
 
-            if (_cache.Count > 400)
-                _cache.Clear();
-
-            _cache[url] = bmp;
+            _cache.Put(url, bmp);
             return bmp;
         }
         catch
@@ -144,6 +204,8 @@ public sealed class ThumbnailLoader : IDisposable
 
     public void Dispose()
     {
+        _cache.Clear();
+        _localCache.Clear();
         _http.Dispose();
         _gate.Dispose();
         _localGate.Dispose();

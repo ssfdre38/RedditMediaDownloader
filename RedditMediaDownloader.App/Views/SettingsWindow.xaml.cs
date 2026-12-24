@@ -235,11 +235,52 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void PruneHistory_Click(object sender, RoutedEventArgs e)
+    private async void CleanEmptyFolders_Click(object sender, RoutedEventArgs e)
     {
-        var removed = _historyStore.PruneMissingFiles();
-        UpdateHistoryLabel();
-        MessageBox.Show(this, $"Pruned {removed:N0} missing file entry(s) from history.", "History Pruned", MessageBoxButton.OK, MessageBoxImage.Information);
+        var root = _workingCopy.OutputDirectory;
+        if (string.IsNullOrWhiteSpace(root))
+            return;
+
+        CleanEmptyFoldersBtn.IsEnabled = false;
+        CleanEmptyFoldersBtn.Content = "Scanning...";
+        try
+        {
+            var removed = await Task.Run(() => FileNameHelper.DeleteEmptySubfolders(root));
+            MessageBox.Show(
+                this,
+                removed == 0
+                    ? $"No empty folders found in '{root}'."
+                    : $"Removed {removed:N0} empty folder(s) under '{root}'.",
+                "Clean Empty Folders",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not scan output folder: {ex.Message}", "Clean Empty Folders", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            CleanEmptyFoldersBtn.Content = "Clean Empty Folders";
+            CleanEmptyFoldersBtn.IsEnabled = true;
+        }
+    }
+
+    private async void PruneHistory_Click(object sender, RoutedEventArgs e)
+    {
+        PruneHistoryBtn.IsEnabled = false;
+        PruneHistoryBtn.Content = "Pruning...";
+        try
+        {
+            var removed = await Task.Run(() => _historyStore.PruneMissingFiles());
+            UpdateHistoryLabel();
+            MessageBox.Show(this, $"Pruned {removed:N0} missing file entry(s) from history.", "History Pruned", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        finally
+        {
+            PruneHistoryBtn.Content = "Prune Missing";
+            PruneHistoryBtn.IsEnabled = true;
+        }
     }
 
     private void ClearHistory_Click(object sender, RoutedEventArgs e)

@@ -9,20 +9,38 @@ namespace RedditMediaDownloader.App.Views;
 
 public partial class WatchlistWindow : Window
 {
+    private static readonly RedditSort[] AllSorts = [RedditSort.New, RedditSort.Hot, RedditSort.Top, RedditSort.Rising];
+
     public sealed class WatchlistRowViewModel
     {
         private readonly Action _onModified;
+        private string _limitInput;
 
         public WatchlistRowViewModel(WatchlistEntry entry, Action onModified)
         {
             Entry = entry;
             _onModified = onModified;
+            _limitInput = entry.IsUnlimited ? "0" : entry.Limit.ToString();
         }
 
         public WatchlistEntry Entry { get; }
         public string Id => Entry.Id;
         public string DisplayLabel => Entry.DisplayLabel;
-        public RedditSort Sort => Entry.Sort;
+        public IReadOnlyList<RedditSort> SortOptions => AllSorts;
+
+        public RedditSort Sort
+        {
+            get => Entry.Sort;
+            set
+            {
+                if (Entry.Sort != value)
+                {
+                    Entry.Sort = value;
+                    _onModified();
+                }
+            }
+        }
+
         public bool Enabled
         {
             get => Entry.Enabled;
@@ -35,7 +53,35 @@ public partial class WatchlistWindow : Window
                 }
             }
         }
-        public string LimitText => Entry.IsUnlimited ? "Unlimited" : Entry.Limit.ToString("N0");
+
+        public string LimitInput
+        {
+            get => _limitInput;
+            set
+            {
+                var next = value ?? string.Empty;
+                if (_limitInput == next)
+                    return;
+
+                _limitInput = next;
+                if (int.TryParse(next.Trim(), out var parsed))
+                {
+                    if (parsed <= 0)
+                    {
+                        Entry.IsUnlimited = true;
+                        Entry.DeepSweep = true;
+                    }
+                    else
+                    {
+                        Entry.IsUnlimited = false;
+                        Entry.DeepSweep = false;
+                        Entry.Limit = Math.Clamp(parsed, 1, 100000);
+                    }
+                    _onModified();
+                }
+            }
+        }
+
         public string LastSyncText => Entry.LastSyncedUtc is { } dt
             ? $"{dt.ToLocalTime():g} ({Entry.LastMediaFound} media)"
             : "Never";
@@ -46,6 +92,7 @@ public partial class WatchlistWindow : Window
     private bool _isDirty;
 
     public bool SyncRequested { get; private set; }
+    public string? SingleSyncEntryId { get; private set; }
 
     public WatchlistWindow(WatchlistStore store)
     {
@@ -103,6 +150,18 @@ public partial class WatchlistWindow : Window
         AddTargetBox.Clear();
     }
 
+    private void SyncSingle_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string id })
+        {
+            FlushSaveIfDirty();
+            SyncRequested = true;
+            SingleSyncEntryId = id;
+            DialogResult = true;
+            Close();
+        }
+    }
+
     private void RemoveEntry_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string id })
@@ -121,6 +180,7 @@ public partial class WatchlistWindow : Window
     {
         FlushSaveIfDirty();
         SyncRequested = true;
+        SingleSyncEntryId = null;
         DialogResult = true;
         Close();
     }

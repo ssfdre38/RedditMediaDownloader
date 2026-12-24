@@ -731,6 +731,177 @@ public sealed class V3FeatureTests
             Task.FromResult<string?>(null);
     }
 
+    [Fact]
+    public void DownloadHistoryStore_LegacyJsonMigratesCleanlyToSqliteWal()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "RMD_SQLITE_MIG_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var img1 = Path.Combine(tempDir, "img1.jpg");
+            var img2 = Path.Combine(tempDir, "img2.png");
+            File.WriteAllBytes(img1, [1, 2, 3]);
+            File.WriteAllBytes(img2, [4, 5, 6]);
+
+            // Write legacy history.json with both v1 string entry and v2/v3 full record (including high-bit ulong dHash)
+            const ulong highBitHash = 0xF123_4567_89AB_CDEFUL;
+            var legacyJson = $$"""
+            {
+              "legacy_v1_key": {{JsonSerializer.Serialize(img1)}},
+              "post99_0": {
+                "UniqueKey": "post99_0",
+                "LocalPath": {{JsonSerializer.Serialize(img2)}},
+                "Sha256": "deadbeef1234",
+                "PerceptualHash": {{highBitHash}},
+                "Width": 1920,
+                "Height": 1080,
+                "FileSize": 4096,
+                "PostTitle": "Migrated High-Bit Hash",
+                "Subreddit": "wallpapers",
+                "Author": "alice",
+                "Kind": "Image"
+              }
+            }
+            """;
+            File.WriteAllText(Path.Combine(tempDir, "history.json"), legacyJson);
+
+            using (var migrated = new DownloadHistoryStore(tempDir))
+            {
+                Assert.Equal(2, migrated.Count);
+                Assert.True(File.Exists(Path.Combine(tempDir, "history.db")));
+                Assert.True(File.Exists(Path.Combine(tempDir, "history.json.migrated.bak")));
+                Assert.True(migrated.TryFindExistingByHash("deadbeef1234", out var matchedPath));
+                Assert.Equal(img2, matchedPath);
+                Assert.True(migrated.TryFindVisualDuplicate(highBitHash, 4, out var vMatch));
+                Assert.Equal("post99_0", vMatch!.UniqueKey);
+                Assert.Equal(highBitHash, vMatch.PerceptualHash);
+            }
+
+            // Reopen fresh instance directly from history.db
+            using var reopened = new DownloadHistoryStore(tempDir);
+            Assert.Equal(2, reopened.Count);
+            Assert.Equal(img1, reopened.TryGetSavedPath("legacy_v1_key"));
+            Assert.True(reopened.TryFindVisualDuplicate(highBitHash ^ 0b101UL, 4, out var nearMatch));
+            Assert.Equal("post99_0", nearMatch!.UniqueKey);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DownloadHistoryStore_FiveBandDHashIndex_MatchesExactUpToDistance4AndRespectsExcludePostId()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "RMD_5BAND_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var dummyFile = Path.Combine(tempDir, "sample.jpg");
+            File.WriteAllBytes(dummyFile, [1, 2, 3, 4]);
+
+            using var store = new DownloadHistoryStore(tempDir);
+            const ulong target = 0xABCD_1234_5678_90EFUL;
+
+            // Seed 1,500 unrelated hashes first
+            var rng = new Random(42);
+            for (var i = 0; i < 1500; i++)
+            {
+                var h = ((ulong)(uint)rng.Next() << 32) | (uint)rng.Next();
+                if (PerceptualHashHelper.HammingDistance(h, target) > 8)
+                    store.MarkDownloaded($"noise{i}_0", dummyFile, null, 10, null, h, 100, 100);
+            }
+
+            store.MarkDownloaded("gal55_1_abc", dummyFile, "sha_t", 100, null, target, 1200, 900);
+
+            // Flip 4 bits spread across 4 different bands (bits 1, 15, 29, 43) — 5th band stays untouched!
+            ulong fourBitsFlipped = target ^ (1UL << 1) ^ (1UL << 15) ^ (1UL << 29) ^ (1UL << 43);
+            Assert.Equal(4, PerceptualHashHelper.HammingDistance(target, fourBitsFlipped));
+
+            Assert.True(store.TryFindVisualDuplicate(fourBitsFlipped, 4, out var match));
+            Assert.Equal("gal55_1_abc", match!.UniqueKey);
+
+            // Same PostId must be excluded when excludePostId is passed
+            Assert.False(store.TryFindVisualDuplicate(fourBitsFlipped, 4, out _, excludePostId: "gal55"));
+
+            // 5 bits flipped must NOT match threshold 4
+            ulong fiveBitsFlipped = fourBitsFlipped ^ (1UL << 55);
+            Assert.Equal(5, PerceptualHashHelper.HammingDistance(target, fiveBitsFlipped));
+            Assert.False(store.TryFindVisualDuplicate(fiveBitsFlipped, 4, out _));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void FileNameHelper_DeleteEmptySubfolders_RemovesEmptyFoldersOnly()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "RMD_EMPTYCLEAN_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(root);
+        try
+        {
+            var emptyGal = Path.Combine(root, "r_pics", "gal1_Empty");
+            var nonEmptyGal = Path.Combine(root, "r_pics", "gal2_Full");
+            var totallyEmptySub = Path.Combine(root, "r_empty", "nested_empty");
+            Directory.CreateDirectory(emptyGal);
+            Directory.CreateDirectory(nonEmptyGal);
+            Directory.CreateDirectory(totallyEmptySub);
+
+            var keptFile = Path.Combine(nonEmptyGal, "01.jpg");
+            File.WriteAllBytes(keptFile, [1, 2, 3]);
+
+            var removed = FileNameHelper.DeleteEmptySubfolders(root);
+
+            Assert.Equal(3, removed); // gal1_Empty + nested_empty + r_empty
+            Assert.True(Directory.Exists(root));
+            Assert.True(File.Exists(keptFile));
+            Assert.False(Directory.Exists(emptyGal));
+            Assert.False(Directory.Exists(Path.Combine(root, "r_empty")));
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task WatchlistStore_CachedLoadAndAsyncSave_PersistsCleanly()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "RMD_WLASYNC_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new WatchlistStore(tempDir);
+            var entry = new WatchlistEntry
+            {
+                SourceMode = SourceMode.Subreddit,
+                Target = "wallpapers",
+                Sort = RedditSort.Top,
+                Limit = 250,
+                Enabled = true
+            };
+            await store.SaveAsync([entry]);
+
+            var cached = store.Load();
+            Assert.Single(cached);
+            Assert.Equal(RedditSort.Top, cached[0].Sort);
+            Assert.Equal(250, cached[0].Limit);
+
+            // Reopen a brand-new WatchlistStore instance from disk
+            var fresh = new WatchlistStore(tempDir).Load();
+            Assert.Single(fresh);
+            Assert.Equal("wallpapers", fresh[0].Target);
+            Assert.Equal(RedditSort.Top, fresh[0].Sort);
+            Assert.Equal(250, fresh[0].Limit);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     private static async Task RunFfmpegAsync(string ffmpeg, string[] args)
     {
         var psi = new ProcessStartInfo { FileName = ffmpeg, UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true };

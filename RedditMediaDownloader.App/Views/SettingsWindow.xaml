@@ -230,10 +230,12 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="HistoryCountLabel" Grid.Column="0" VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap"/>
-                            <Button Grid.Column="1" Content="Prune Missing" Style="{StaticResource SecondaryButtonStyle}" Margin="8,0,6,0" Click="PruneHistory_Click"/>
-                            <Button Grid.Column="2" Content="Clear History" Style="{StaticResource DangerButtonStyle}" Click="ClearHistory_Click"/>
+                            <Button x:Name="CleanEmptyFoldersBtn" Grid.Column="1" Content="Clean Empty Folders" Style="{StaticResource SecondaryButtonStyle}" Margin="8,0,6,0" Click="CleanEmptyFolders_Click" ToolTip="Scan output folder and remove empty gallery/subreddit folders"/>
+                            <Button x:Name="PruneHistoryBtn" Grid.Column="2" Content="Prune Missing" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0" Click="PruneHistory_Click"/>
+                            <Button Grid.Column="3" Content="Clear History" Style="{StaticResource DangerButtonStyle}" Click="ClearHistory_Click"/>
                         </Grid>
                     </StackPanel>
                 </Border>
