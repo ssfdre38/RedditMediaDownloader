@@ -204,6 +204,7 @@ public sealed class MediaDownloaderService : IDisposable
         CancellationToken ct)
     {
         var destPath = FileNameHelper.BuildDestinationPath(settings, item);
+        var preserveInOwnGalleryFolder = item.IsPartOfMultiItemGallery && settings.PutGalleriesInOwnFolder;
 
         // Skip checks (file exists or already recorded in history)
         if (settings.SkipExisting)
@@ -219,30 +220,26 @@ public sealed class MediaDownloaderService : IDisposable
             if (settings.UseHistoryTracking && _history.Contains(item.UniqueKey))
             {
                 var prevPath = _history.TryGetSavedPath(item.UniqueKey);
-                progress?.Report(new DownloadItemProgress(
-                    item.UniqueKey, DownloadStatus.Skipped, 100, 0, null,
-                    "In download history", prevPath ?? destPath));
-                return;
+                // When PutGalleriesInOwnFolder is enabled, only skip via history if the file was actually
+                // saved inside this gallery's own folder and still exists on disk; otherwise download it into the gallery!
+                var canSkipViaHistory = !preserveInOwnGalleryFolder ||
+                    (!string.IsNullOrWhiteSpace(prevPath) &&
+                     IsSameParentDirectory(prevPath, destPath) &&
+                     File.Exists(prevPath) &&
+                     new FileInfo(prevPath).Length > 0);
+
+                if (canSkipViaHistory)
+                {
+                    progress?.Report(new DownloadItemProgress(
+                        item.UniqueKey, DownloadStatus.Skipped, 100, 0, null,
+                        "In download history", prevPath ?? destPath));
+                    return;
+                }
             }
         }
 
-        var dir = Path.GetDirectoryName(destPath);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            try
-            {
-                Directory.CreateDirectory(dir);
-            }
-            catch (Exception ex) when (IsInvalidFileNameError(ex))
-            {
-                destPath = FileNameHelper.BuildAsciiFallbackDestinationPath(destPath, item, settings);
-                dir = Path.GetDirectoryName(destPath);
-                if (!string.IsNullOrWhiteSpace(dir))
-                    Directory.CreateDirectory(dir);
-                log?.Invoke($"Used ASCII-safe folder fallback for {item.PostId} ({ex.Message})");
-            }
-        }
-
+        // Do NOT create the destination (or gallery) directory yet — stage temp files locally first
+        // and only create the destination folder inside CommitFileToDestinationAsync once a file is ready to save.
         var usedAsciiFallback = false;
         const int maxAttempts = 3;
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
@@ -277,10 +274,9 @@ public sealed class MediaDownloaderService : IDisposable
             catch (Exception ex) when (!usedAsciiFallback && IsInvalidFileNameError(ex))
             {
                 usedAsciiFallback = true;
+                var prevDir = Path.GetDirectoryName(destPath);
+                TryDeleteEmptyDirectory(prevDir);
                 destPath = FileNameHelper.BuildAsciiFallbackDestinationPath(destPath, item, settings);
-                var fallbackDir = Path.GetDirectoryName(destPath);
-                if (!string.IsNullOrWhiteSpace(fallbackDir))
-                    Directory.CreateDirectory(fallbackDir);
                 log?.Invoke($"Retrying {item.PostId} with ASCII-safe filename '{Path.GetFileName(destPath)}' (filesystem rejected Unicode name: {ex.Message})");
                 attempt = 0; // Give the ASCII fallback full normal retry attempts
             }
@@ -316,7 +312,8 @@ public sealed class MediaDownloaderService : IDisposable
         CancellationToken ct)
     {
         var opTag = Guid.NewGuid().ToString("N")[..8];
-        var partPath = $"{destPath}.{opTag}.part";
+        var partPath = CreateStagingPath(destPath, $"{opTag}.part");
+        var preserveInOwnGalleryFolder = item.IsPartOfMultiItemGallery && settings.PutGalleriesInOwnFolder;
         string? convertedTempPath = null;
         string? taggedTempPath = null;
 
@@ -343,7 +340,10 @@ public sealed class MediaDownloaderService : IDisposable
                 ct);
 
             // 1. Exact SHA-256 content deduplication
-            if (settings.EnableContentHashDeduplication &&
+            // When PutGalleriesInOwnFolder is enabled, keep every slide inside its gallery folder
+            // instead of skipping it because another post/folder had the same image.
+            if (!preserveInOwnGalleryFolder &&
+                settings.EnableContentHashDeduplication &&
                 _history.TryFindExistingByHash(sha256, out var existingPath) &&
                 !string.IsNullOrWhiteSpace(existingPath))
             {
@@ -363,7 +363,7 @@ public sealed class MediaDownloaderService : IDisposable
             if (item.FileExtension.Equals(".webp", StringComparison.OrdinalIgnoreCase) &&
                 settings.WebpConversionMode != WebpConversionMode.KeepOriginal)
             {
-                var rawWebpTemp = $"{destPath}.{opTag}.src.webp";
+                var rawWebpTemp = CreateStagingPath(destPath, $"{opTag}.src.webp");
                 await MoveFileWithRetryAsync(partPath, rawWebpTemp, ct);
                 try
                 {
@@ -410,7 +410,10 @@ public sealed class MediaDownloaderService : IDisposable
                     if (analysis.Width > 0) imgWidth = analysis.Width;
                     if (analysis.Height > 0) imgHeight = analysis.Height;
 
-                    if (_history.TryFindVisualDuplicate(dHash, PerceptualHashHelper.DefaultHammingThreshold, out var visualMatch) &&
+                    // Never skip slides belonging to a dedicated gallery folder, and never self-deduplicate
+                    // two sibling slides from the exact same Reddit post!
+                    if (!preserveInOwnGalleryFolder &&
+                        _history.TryFindVisualDuplicate(dHash, PerceptualHashHelper.DefaultHammingThreshold, out var visualMatch, excludePostId: item.PostId) &&
                         visualMatch is not null)
                     {
                         var newArea = (long)imgWidth * imgHeight;
@@ -418,11 +421,13 @@ public sealed class MediaDownloaderService : IDisposable
 
                         if (settings.UpgradeLowerResVisualDuplicates && oldArea > 0 && newArea >= oldArea * 1.15)
                         {
-                            // Upgrade existing lower-res file in place!
-                            var upgradedPath = destPath;
-                            await CommitFileToDestinationAsync(activePath, upgradedPath, item, settings, ct);
-                            if (!string.Equals(visualMatch.LocalPath, upgradedPath, StringComparison.OrdinalIgnoreCase))
+                            // Upgrade existing lower-res file in place, but never delete slides out of an existing gallery folder!
+                            var upgradedPath = await CommitFileToDestinationAsync(activePath, destPath, item, settings, log, ct);
+                            if (visualMatch.Kind != MediaKind.GalleryImage &&
+                                !string.Equals(visualMatch.LocalPath, upgradedPath, StringComparison.OrdinalIgnoreCase))
+                            {
                                 TryDeleteFile(visualMatch.LocalPath);
+                            }
 
                             _history.ReplaceUpgradedRecord(
                                 visualMatch.UniqueKey, item.UniqueKey, upgradedPath, sha256, finalSize, item, dHash, imgWidth, imgHeight);
@@ -450,7 +455,7 @@ public sealed class MediaDownloaderService : IDisposable
                 !string.IsNullOrWhiteSpace(ffmpegPath) &&
                 destPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
             {
-                taggedTempPath = $"{destPath}.{opTag}.tag.mp4";
+                taggedTempPath = CreateStagingPath(destPath, $"{opTag}.tag.mp4");
                 try
                 {
                     await FfmpegMuxer.RemuxWithMetadataAsync(ffmpegPath, activePath, taggedTempPath, BuildMetadataTags(item), ct);
@@ -466,12 +471,12 @@ public sealed class MediaDownloaderService : IDisposable
                 }
             }
 
-            await CommitFileToDestinationAsync(activePath, destPath, item, settings, ct);
-            _history.MarkDownloaded(item.UniqueKey, destPath, sha256, finalSize, item, perceptualHash, imgWidth, imgHeight);
+            var committedPath = await CommitFileToDestinationAsync(activePath, destPath, item, settings, log, ct);
+            _history.MarkDownloaded(item.UniqueKey, committedPath, sha256, finalSize, item, perceptualHash, imgWidth, imgHeight);
 
             progress?.Report(new DownloadItemProgress(
                 item.UniqueKey, DownloadStatus.Completed, 100, finalSize, finalSize,
-                $"Done ({FileNameHelper.FormatBytes(finalSize)})", destPath));
+                $"Done ({FileNameHelper.FormatBytes(finalSize)})", committedPath));
         }
         finally
         {
@@ -545,9 +550,9 @@ public sealed class MediaDownloaderService : IDisposable
         }
 
         var opTag = Guid.NewGuid().ToString("N")[..8];
-        var videoPart = $"{destPath}.{opTag}.video.part";
-        var audioPart = $"{destPath}.{opTag}.audio.part";
-        var muxPart = $"{destPath}.{opTag}.mux.mp4";
+        var videoPart = CreateStagingPath(destPath, $"{opTag}.video.part");
+        var audioPart = CreateStagingPath(destPath, $"{opTag}.audio.part");
+        var muxPart = CreateStagingPath(destPath, $"{opTag}.mux.mp4");
 
         try
         {
@@ -640,13 +645,15 @@ public sealed class MediaDownloaderService : IDisposable
         CancellationToken ct)
     {
         var finalSize = new FileInfo(sourceTempPath).Length;
+        var preserveInOwnGalleryFolder = item.IsPartOfMultiItemGallery && settings.PutGalleriesInOwnFolder;
         string? sha256 = precomputedHash;
         if (settings.EnableContentHashDeduplication && string.IsNullOrWhiteSpace(sha256))
         {
             sha256 = await ComputeFileSha256Async(sourceTempPath, ct);
         }
 
-        if (settings.EnableContentHashDeduplication &&
+        if (!preserveInOwnGalleryFolder &&
+            settings.EnableContentHashDeduplication &&
             _history.TryFindExistingByHash(sha256, out var existingPath) &&
             !string.IsNullOrWhiteSpace(existingPath))
         {
@@ -659,15 +666,15 @@ public sealed class MediaDownloaderService : IDisposable
             return;
         }
 
-        await CommitFileToDestinationAsync(sourceTempPath, destPath, item, settings, ct);
-        _history.MarkDownloaded(item.UniqueKey, destPath, sha256, finalSize, item);
+        var committedPath = await CommitFileToDestinationAsync(sourceTempPath, destPath, item, settings, log, ct);
+        _history.MarkDownloaded(item.UniqueKey, committedPath, sha256, finalSize, item);
 
         var statusLabel = string.IsNullOrWhiteSpace(note)
             ? $"Done ({FileNameHelper.FormatBytes(finalSize)})"
             : $"Done ({note}, {FileNameHelper.FormatBytes(finalSize)})";
 
         progress?.Report(new DownloadItemProgress(
-            item.UniqueKey, DownloadStatus.Completed, 100, finalSize, finalSize, statusLabel, destPath));
+            item.UniqueKey, DownloadStatus.Completed, 100, finalSize, finalSize, statusLabel, committedPath));
     }
 
     private async Task DownloadViaFfmpegManifestAsync(
@@ -681,7 +688,7 @@ public sealed class MediaDownloaderService : IDisposable
         CancellationToken ct)
     {
         var opTag = Guid.NewGuid().ToString("N")[..8];
-        var tempOut = $"{destPath}.{opTag}.mux.mp4";
+        var tempOut = CreateStagingPath(destPath, $"{opTag}.mux.mp4");
         try
         {
             progress?.Report(new DownloadItemProgress(
@@ -776,13 +783,79 @@ public sealed class MediaDownloaderService : IDisposable
         }
     }
 
-    private async Task CommitFileToDestinationAsync(
+    private static string CreateStagingPath(string destPath, string suffix)
+    {
+        var stageDir = Path.Combine(Path.GetTempPath(), "RedditMediaDownloader", "stage");
+        Directory.CreateDirectory(stageDir);
+        var baseName = FileNameHelper.SanitizeAsciiSegment(Path.GetFileNameWithoutExtension(destPath), "item", 48);
+        return Path.Combine(stageDir, $"{baseName}.{suffix}");
+    }
+
+    private static bool IsSameParentDirectory(string pathA, string pathB)
+    {
+        try
+        {
+            var dirA = Path.GetDirectoryName(Path.GetFullPath(pathA));
+            var dirB = Path.GetDirectoryName(Path.GetFullPath(pathB));
+            return !string.IsNullOrWhiteSpace(dirA) &&
+                   string.Equals(dirA, dirB, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void TryDeleteEmptyDirectory(string? dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+            return;
+        try
+        {
+            if (!Directory.EnumerateFileSystemEntries(dir).Any())
+                Directory.Delete(dir, recursive: false);
+        }
+        catch
+        {
+            // Ignore cleanup errors
+        }
+    }
+
+    private async Task<string> CommitFileToDestinationAsync(
+        string sourceTempPath,
+        string destPath,
+        MediaItem item,
+        AppSettings settings,
+        Action<string>? log,
+        CancellationToken ct)
+    {
+        var targetPath = destPath;
+        try
+        {
+            await CommitSingleTargetAsync(sourceTempPath, targetPath, item, settings, ct);
+            return targetPath;
+        }
+        catch (Exception ex) when (IsInvalidFileNameError(ex))
+        {
+            TryDeleteEmptyDirectory(Path.GetDirectoryName(targetPath));
+            var fallbackPath = FileNameHelper.BuildAsciiFallbackDestinationPath(targetPath, item, settings);
+            log?.Invoke($"Used ASCII-safe destination '{Path.GetFileName(fallbackPath)}' for {item.PostId} ({ex.Message})");
+            await CommitSingleTargetAsync(sourceTempPath, fallbackPath, item, settings, ct);
+            return fallbackPath;
+        }
+    }
+
+    private async Task CommitSingleTargetAsync(
         string sourceTempPath,
         string destPath,
         MediaItem item,
         AppSettings settings,
         CancellationToken ct)
     {
+        var dir = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+
         var lockKey = Path.GetFullPath(destPath);
         var gate = _destLocks.GetOrAdd(lockKey, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);

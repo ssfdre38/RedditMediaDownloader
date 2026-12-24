@@ -537,6 +537,200 @@ public sealed class V3FeatureTests
         }
     }
 
+    [Fact]
+    public async Task DownloadBatch_GalleryItems_AlwaysPopulateOwnGalleryFolderEvenWithDuplicatesAndNeverLeaveEmptyFoldersOnFailure()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "RMD_GALFIX_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempRoot);
+
+        byte[] sharedBytes = [0xFF, 0xD8, 0xFF, 0xE0, 10, 20, 30, 40, 50, 60, 70, 80];
+        byte[] slide2Bytes = [0xFF, 0xD8, 0xFF, 0xE0, 11, 21, 31, 41, 51, 61, 71, 81];
+        byte[] slide3Bytes = [0xFF, 0xD8, 0xFF, 0xE0, 12, 22, 32, 42, 52, 62, 72, 82];
+
+        var port = GetFreePort();
+        var prefix = $"http://127.0.0.1:{port}/";
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(prefix);
+        listener.Start();
+
+        using var srvCts = new CancellationTokenSource();
+        var srvTask = Task.Run(async () =>
+        {
+            while (!srvCts.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); } catch { break; }
+                var path = ctx.Request.Url?.AbsolutePath ?? "/";
+                if (path == "/broken.jpg")
+                {
+                    ctx.Response.StatusCode = 404;
+                    ctx.Response.Close();
+                    continue;
+                }
+
+                var body = path switch
+                {
+                    "/shared.jpg" => sharedBytes,
+                    "/slide2.jpg" => slide2Bytes,
+                    _ => slide3Bytes
+                };
+                ctx.Response.StatusCode = 200;
+                ctx.Response.ContentType = "image/jpeg";
+                ctx.Response.ContentLength64 = body.Length;
+                await ctx.Response.OutputStream.WriteAsync(body);
+                ctx.Response.Close();
+            }
+        });
+
+        try
+        {
+            var history = new DownloadHistoryStore(Path.Combine(tempRoot, "state"));
+            using var downloader = new MediaDownloaderService(history, new ConstantHashVisualProcessor());
+
+            var settings = new AppSettings
+            {
+                OutputDirectory = Path.Combine(tempRoot, "out"),
+                FolderOrganization = FolderOrganization.BySubreddit,
+                PutGalleriesInOwnFolder = true,
+                SkipExisting = true,
+                UseHistoryTracking = true,
+                EnableContentHashDeduplication = true,
+                EnablePerceptualDeduplication = true,
+                UpgradeLowerResVisualDuplicates = true,
+                MaxConcurrency = 2
+            };
+
+            // 1. Download a single image first (will seed SHA-256 and perceptual dHash in history)
+            var singleOrig = new MediaItem
+            {
+                UniqueKey = "orig1_0",
+                PostId = "orig1",
+                Subreddit = "other",
+                Author = "op1",
+                PostTitle = "Original Single",
+                PostPermalink = "https://reddit.com/r/other/comments/orig1/",
+                Kind = MediaKind.Image,
+                MediaUrl = prefix + "shared.jpg",
+                FileExtension = ".jpg",
+                SuggestedFileName = "orig1_Original Single.jpg"
+            };
+            await downloader.DownloadBatchAsync([singleOrig], settings);
+            var singleOrigPath = FileNameHelper.BuildDestinationPath(settings, singleOrig);
+            Assert.True(File.Exists(singleOrigPath));
+
+            // 2. Also pre-seed a legacy broken history entry for gal1 slide 1 pointing to singleOrigPath
+            history.MarkDownloaded("gal1_1_m1", singleOrigPath, "fakehash", sharedBytes.Length);
+
+            // 3. Download a 3-slide gallery where slide 1 matches orig1 SHA-256 & legacy history,
+            //    and slides 2 & 3 return identical perceptual dHash!
+            var galSlides = new[]
+            {
+                new MediaItem
+                {
+                    UniqueKey = "gal1_1_m1", PostId = "gal1", Subreddit = "comics", Author = "artist",
+                    PostTitle = "Complete Album", PostPermalink = "https://reddit.com/r/comics/comments/gal1/",
+                    Kind = MediaKind.GalleryImage, MediaUrl = prefix + "shared.jpg",
+                    GalleryIndex = 1, GalleryTotal = 3, FileExtension = ".jpg",
+                    SuggestedFileName = "gal1_Complete Album_01.jpg"
+                },
+                new MediaItem
+                {
+                    UniqueKey = "gal1_2_m2", PostId = "gal1", Subreddit = "comics", Author = "artist",
+                    PostTitle = "Complete Album", PostPermalink = "https://reddit.com/r/comics/comments/gal1/",
+                    Kind = MediaKind.GalleryImage, MediaUrl = prefix + "slide2.jpg",
+                    GalleryIndex = 2, GalleryTotal = 3, FileExtension = ".jpg",
+                    SuggestedFileName = "gal1_Complete Album_02.jpg"
+                },
+                new MediaItem
+                {
+                    UniqueKey = "gal1_3_m3", PostId = "gal1", Subreddit = "comics", Author = "artist",
+                    PostTitle = "Complete Album", PostPermalink = "https://reddit.com/r/comics/comments/gal1/",
+                    Kind = MediaKind.GalleryImage, MediaUrl = prefix + "slide3.jpg",
+                    GalleryIndex = 3, GalleryTotal = 3, FileExtension = ".jpg",
+                    SuggestedFileName = "gal1_Complete Album_03.jpg"
+                }
+            };
+
+            await downloader.DownloadBatchAsync(galSlides, settings);
+
+            // ALL 3 images MUST be inside the gallery's own folder!
+            foreach (var slide in galSlides)
+            {
+                var p = FileNameHelper.BuildDestinationPath(settings, slide);
+                Assert.True(File.Exists(p), $"Expected gallery slide to exist in its gallery folder: {p}");
+                Assert.True(new FileInfo(p).Length > 0);
+            }
+
+            // 4. A failing gallery download must NEVER leave an empty gallery folder behind on disk
+            var brokenGal = new[]
+            {
+                new MediaItem
+                {
+                    UniqueKey = "badgal_1_x", PostId = "badgal", Subreddit = "comics", Author = "artist",
+                    PostTitle = "Broken Gallery", PostPermalink = "https://reddit.com/r/comics/comments/badgal/",
+                    Kind = MediaKind.GalleryImage, MediaUrl = prefix + "broken.jpg",
+                    GalleryIndex = 1, GalleryTotal = 2, FileExtension = ".jpg",
+                    SuggestedFileName = "badgal_Broken Gallery_01.jpg"
+                },
+                new MediaItem
+                {
+                    UniqueKey = "badgal_2_y", PostId = "badgal", Subreddit = "comics", Author = "artist",
+                    PostTitle = "Broken Gallery", PostPermalink = "https://reddit.com/r/comics/comments/badgal/",
+                    Kind = MediaKind.GalleryImage, MediaUrl = prefix + "broken.jpg",
+                    GalleryIndex = 2, GalleryTotal = 2, FileExtension = ".jpg",
+                    SuggestedFileName = "badgal_Broken Gallery_02.jpg"
+                }
+            };
+            await downloader.DownloadBatchAsync(brokenGal, settings);
+            var brokenFolder = Path.GetDirectoryName(FileNameHelper.BuildDestinationPath(settings, brokenGal[0]))!;
+            Assert.False(Directory.Exists(brokenFolder));
+
+            // 5. Even with PutGalleriesInOwnFolder = false, sibling slides of the SAME PostId must never self-dedup
+            var looseSettings = settings.Clone();
+            looseSettings.PutGalleriesInOwnFolder = false;
+            var looseSiblings = new[]
+            {
+                new MediaItem
+                {
+                    UniqueKey = "sib9_1_a", PostId = "sib9", Subreddit = "loose", Author = "a",
+                    PostTitle = "Burst", PostPermalink = "https://reddit.com/r/loose/comments/sib9/",
+                    Kind = MediaKind.GalleryImage, MediaUrl = prefix + "slide2.jpg",
+                    GalleryIndex = 1, GalleryTotal = 2, FileExtension = ".jpg",
+                    SuggestedFileName = "sib9_Burst_01.jpg"
+                },
+                new MediaItem
+                {
+                    UniqueKey = "sib9_2_b", PostId = "sib9", Subreddit = "loose", Author = "a",
+                    PostTitle = "Burst", PostPermalink = "https://reddit.com/r/loose/comments/sib9/",
+                    Kind = MediaKind.GalleryImage, MediaUrl = prefix + "slide3.jpg",
+                    GalleryIndex = 2, GalleryTotal = 2, FileExtension = ".jpg",
+                    SuggestedFileName = "sib9_Burst_02.jpg"
+                }
+            };
+            var freshHistory = new DownloadHistoryStore(Path.Combine(tempRoot, "state_loose"));
+            using var looseDownloader = new MediaDownloaderService(freshHistory, new ConstantHashVisualProcessor());
+            await looseDownloader.DownloadBatchAsync(looseSiblings, looseSettings);
+            Assert.True(File.Exists(FileNameHelper.BuildDestinationPath(looseSettings, looseSiblings[0])));
+            Assert.True(File.Exists(FileNameHelper.BuildDestinationPath(looseSettings, looseSiblings[1])));
+        }
+        finally
+        {
+            srvCts.Cancel();
+            listener.Stop();
+            try { await srvTask; } catch { }
+            try { Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private sealed class ConstantHashVisualProcessor : IImageProcessor
+    {
+        public Task<ImageAnalysisResult?> AnalyzeImageAsync(string filePath, CancellationToken ct = default) =>
+            Task.FromResult<ImageAnalysisResult?>(new ImageAnalysisResult(0xAABB_CCDD_EEFF_0011UL, 1200, 1600));
+
+        public Task<string?> ConvertWebpAsync(string sourceWebpPath, WebpConversionMode mode, CancellationToken ct = default) =>
+            Task.FromResult<string?>(null);
+    }
+
     private static async Task RunFfmpegAsync(string ffmpeg, string[] args)
     {
         var psi = new ProcessStartInfo { FileName = ffmpeg, UseShellExecute = false, RedirectStandardError = true, CreateNoWindow = true };

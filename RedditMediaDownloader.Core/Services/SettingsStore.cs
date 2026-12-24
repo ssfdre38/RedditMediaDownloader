@@ -271,16 +271,20 @@ public sealed class DownloadHistoryStore
         return false;
     }
 
-    public bool TryFindVisualDuplicate(ulong dHash, int maxHammingDistance, out HistoryRecord? match)
+    public bool TryFindVisualDuplicate(ulong dHash, int maxHammingDistance, out HistoryRecord? match, string? excludePostId = null)
     {
         match = null;
         HistoryRecord? bestCandidate = null;
         var bestDist = int.MaxValue;
+        var excludePrefix = string.IsNullOrWhiteSpace(excludePostId) ? null : excludePostId.Trim() + "_";
 
         lock (_sync)
         {
             foreach (var (storedHash, key) in _perceptualIndex)
             {
+                if (excludePrefix is not null && key.StartsWith(excludePrefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
                 var dist = PerceptualHashHelper.HammingDistance(dHash, storedHash);
                 if (dist <= maxHammingDistance && dist < bestDist && _entries.TryGetValue(key, out var rec))
                 {
